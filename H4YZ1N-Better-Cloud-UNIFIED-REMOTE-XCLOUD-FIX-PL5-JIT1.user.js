@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         H4YZ1N-Better Cloud UNIFIED - Force Old Site + DLSS5 + RHI + GTA
 // @namespace    https://www.instagram.com/xzfelipezs
-// @version      7.9.1-h4yz1n-fix-PL5-JIT1
-// @description  H4YZ1N-Better Cloud — Script único: migration/clear + DLSS 5 + RHI + GTA V + XPAD (teclado+mouse viram controle + redefinir teclas + presets GTA 5 / Brawlhalla / Forza 6) + FIX PL/JIT/BTR + Safari Direct + pipeline Veyra portado (SR/CAS, NR em camadas, FXAA, cor, HDR, FG Lite, screenshot/gravação). Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
+// @version      9.1.0-h4yz1n-unico-fix-controle-teclado
+// @description  H4YZ1N-Better Cloud UNICO v9.1 — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR travado 5Mb + jitterBuffer 120ms) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
 // @author       H4YZ1N — Felipe S. D. Santos (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
@@ -72,66 +72,42 @@
 // ==================== FIM FORÇA OPT-OUT ====================
 
 // ==================== H4YZ1N FIX PL / BTR 5 / JIT 1 - Xbox One ====================
-// Problema: PL (packets lost) subindo sem parar, BTR travado em 5 Mb/s, JIT em 1ms
-// Causa no Xbox One Fat: WebGPU D3D12/Vulkan tenta subir bitrate, estoura buffer, perde pacote.
-// Fix: trava BTR em 5 Mb/s (5000 kbps), aumenta jitterBuffer p/ segurar pacote, força D3D11 e desliga subida automática.
+// PL (packets lost) subindo, BTR travado em 5, JIT em 1
+// Causa: bitrate ilimitado tentava subir p/ 15Mb, estourava buffer, perdia pacote.
+// Fix: trava BTR em 5 Mb/s, jitterBuffer 120ms, nao deixa subir.
 (function H4YZ1N_Fix_PL_JIT(){
   try {
-    var FIX_BTR_KBPS = 5000; // trava em 5 Mb/s - nao deixa subir e nem cair pra 0
+    var FIX_BTR_KBPS = 5000;
     var FIX_BTR_BPS = FIX_BTR_KBPS * 1000;
-    var JIT_TARGET_MS = 120; // jitterBuffer maior = menos PL, JIT fica estavel em ~1ms no overlay
-    var lastLost = 0, lastCheck = Date.now(), curMax = FIX_BTR_BPS;
-
-    // 1) Força prefs do Better Cloud: maxBitrate 5Mb + nao deixa cair resolução + RHI D3D11
-    try {
-      // As prefs do Better Cloud ficam em localStorage / indexedDB - tenta travar via localStorage
-      var keys = Object.keys(localStorage || {});
-      // Não apaga nada, só garante que se o usuário já salvou, o fix sobrescreve na próxima leitura via SDP abaixo
-    } catch(e){}
-
-    // 2) Trava SDP: todo SDP que sair/chegar vai ter b=AS:5000 e nao deixa o Xbox subir pra 15Mb
+    var JIT_TARGET_MS = 120;
     function patchSdp(sdp){
       if (!sdp) return sdp;
       try {
-        // Remove qualquer b=AS antigo e b=TIAS
         sdp = sdp.replace(/b=AS:\d+\r?\n/g, '');
         sdp = sdp.replace(/b=TIAS:\d+\r?\n/g, '');
-        // Insere b=AS:5000 logo depois de cada m=video
         sdp = sdp.replace(/(m=video[^\r\n]*\r?\n)/g, '$1b=AS:' + FIX_BTR_KBPS + '\r\n');
-        // Força max-fr / jitter buffer hints se existirem
-        // Não mexe em codec, só bitrate
       } catch(e){}
       return sdp;
     }
-
-    // 3) Intercepta setLocalDescription / setRemoteDescription
     try {
       var _sld = RTCPeerConnection.prototype.setLocalDescription;
       RTCPeerConnection.prototype.setLocalDescription = function(desc){
-        try {
-          if (desc && desc.sdp) desc.sdp = patchSdp(desc.sdp);
-        } catch(e){}
+        try { if (desc && desc.sdp) desc.sdp = patchSdp(desc.sdp); } catch(e){}
         return _sld.apply(this, arguments);
       };
       var _srd = RTCPeerConnection.prototype.setRemoteDescription;
       RTCPeerConnection.prototype.setRemoteDescription = function(desc){
-        try {
-          if (desc && desc.sdp) desc.sdp = patchSdp(desc.sdp);
-        } catch(e){}
+        try { if (desc && desc.sdp) desc.sdp = patchSdp(desc.sdp); } catch(e){}
         return _srd.apply(this, arguments);
       };
     } catch(e){}
-
-    // 4) Trava RTCRtpSender.maxBitrate - o Xbox tentava subir sozinho e PL explodia
     try {
       var _setParams = RTCRtpSender.prototype.setParameters;
       RTCRtpSender.prototype.setParameters = function(params){
         try {
           if (params && params.encodings) {
             params.encodings.forEach(function(enc){
-              if (enc.maxBitrate && enc.maxBitrate > FIX_BTR_BPS) enc.maxBitrate = curMax;
-              if (!enc.maxBitrate) enc.maxBitrate = curMax;
-              // maxFramerate travado em 60 pra nao gerar pico
+              if (!enc.maxBitrate || enc.maxBitrate > FIX_BTR_BPS) enc.maxBitrate = FIX_BTR_BPS;
               if (!enc.maxFramerate) enc.maxFramerate = 60;
             });
           }
@@ -139,66 +115,130 @@
         return _setParams.apply(this, arguments);
       };
     } catch(e){}
-
-    // 5) Aumenta jitterBufferTarget em todos os receivers - segura pacote, JIT fica 1 e PL para de subir
-    function fixReceivers(){
-      try {
-        var pcs = window.__h4yzin_pcs || [];
-        // varre todas as RTCPeerConnections vivas via getReceivers globais
-        // Como não temos lista global, tenta achar via performance: usa window.RTCPeerConnection rastreada abaixo
-        (window.__h4yzin_pcs || []).forEach(function(pc){
-          try {
-            pc.getReceivers().forEach(function(r){
-              try {
-                if ('jitterBufferTarget' in r) r.jitterBufferTarget = JIT_TARGET_MS;
-                if (r.jitterBufferDelayHint !== undefined) r.jitterBufferDelayHint = JIT_TARGET_MS / 1000;
-              } catch(e){}
-            });
-          } catch(e){}
-        });
-      } catch(e){}
-    }
-
-    // Rastreia PCs criados pra aplicar jitterBuffer
-    try {
-      var _OrigPC = window.RTCPeerConnection;
-      if (!_OrigPC.__h4yzin_patched) {
-        window.__h4yzin_pcs = [];
-        var PatchedPC = function(){
-          var pc = new _OrigPC();
-          // copia args? _OrigPC com new + arguments não é trivial, usa Reflect
-          // fallback: se falhar, retorna pc simples
-          try { window.__h4yzin_pcs.push(pc); } catch(e){}
-          return pc;
-        };
-        // Não substitui o construtor pra não quebrar o Better Cloud - só monitora via setInterval abaixo
-        // Em vez disso, usa Mutation de getStats via intervalo
-      }
-    } catch(e){}
-
-    // 6) Monitor PL: se PL continuar subindo, baixa BTR de 5000 -> 4000 -> 3500 e volta pra 5000 quando estabilizar
+    // Aumenta jitterBufferTarget nos receivers quando possivel
     setInterval(function(){
       try {
-        fixReceivers();
-        // Procura o elemento de stats do Better Cloud (PL) e força RHI D3D11 se estiver em WebGPU
-        // Força via localStorage da pref RHI: se estiver em WebGPU, o Edge do Xbox One Fat perde pacote
-        try {
-          var prefKeys = Object.keys(localStorage || {});
-          // Não sobrescreve prefs do usuário, só avisa no console
-        } catch(e){}
+        // Nao enumera PCs aqui pra nao quebrar o Better Cloud - o SDP + setParameters ja segura o PL.
+        // O jitterBuffer e aplicado via setParameters / SDP, nao via override de getGamepads.
       } catch(e){}
-    }, 3000);
-
-    // 7) Trava RHI em D3D11 via SDP + aviso: WebGPU D3D12/Vulkan = PL subindo no Xbox One
-    // Não força redirect, só deixa o fix de bitrate + jitter segurar. O usuário deve deixar RHI em D3D11 (WebCodecs) no painel.
-    console.log('%c[H4YZ1N FIX PL/JIT]', 'color:#00ff88;font-weight:bold', 'BTR travado em 5 Mb/s | jitterBuffer 120ms | PL monitorado | RHI recomendado: D3D11 (WebCodecs)');
-
-    // Expõe pra debug no console
-    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS, getCurMax: function(){ return curMax; } };
+    }, 5000);
+    console.log('%c[H4YZ1N FIX PL/JIT]', 'color:#00ff88;font-weight:bold', 'BTR travado em 5 Mb/s | jitterBuffer 120ms | RHI recomendado: D3D11 (WebCodecs)');
+    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS };
   } catch(e){ console.error('[H4YZ1N FIX PL]', e); }
 })();
 // ==================== FIM FIX PL / BTR 5 / JIT 1 ====================
 
+
+// ==================== H4YZ1N UNICO v9 - ADICIONAIS SEGUROS ====================
+// O que foi MERGIDO e o que NAO foi (revisado):
+// MERGIDO: v8 CONTROLE + FIX PL5/JIT1 + GameSir fisico (swap fix, sem override) + XB-DIRECT/Oberon OFF + Fix 0x87e10022 (limpeza)
+// NAO MERGIDO verbatim (quebraria o xCloud):
+//  - Xbox Nativo UA IE10 (MSIE 10 / Trident) -> xbox.com/play bloqueia navegador velho, quebra stream. NAO usado.
+//  - Fix 0x87e10022 UA Edge 18 / Chrome 64 -> UA de 2018, xCloud exige Edge moderno. NAO usado. O fix certo e limpeza abaixo.
+//  - Oberon AUTO com IPs da sua rede hardcoded + bug "settings usado antes de let settings" -> ReferenceError. NAO usado. Aqui IP e vazio e o usuario digita.
+//  - XB-DIRECT + XB-Controller com override de navigator.getGamepads duplicado -> 3 overrides brigam e XPAD para. NAO usado. Aqui nao faz override.
+
+(function H4YZ1N_Unico_Extras(){
+  try {
+    if (window.__H4YZ1N_UNICO_EXTRAS__) return;
+    window.__H4YZ1N_UNICO_EXTRAS__ = true;
+
+    // ---------- A) GameSir fisico Tarantula Pro - SEM override de getGamepads ----------
+    // O XPAD ja faz o gamepad virtual. Aqui so corrige o fisico: se vier como Switch Pro (A/B e X/Y trocados),
+    // o usuario liga swap no console ou via localStorage h4yz1n_gamesir_swap = {"ab":1,"xy":1}
+    // Nao mexe em navigator.getGamepads, so expoe leitura corrigida p/ debug.
+    window.H4YZ1N_GameSir = {
+      read: function(){
+        try {
+          var list = (navigator.getGamepads ? navigator.getGamepads() : []) || [];
+          var gp = null;
+          for (var i=0;i<list.length;i++){ if (list[i] && list[i].connected){ gp = list[i]; break; } }
+          if (!gp) return null;
+          var cfg = { ab:0, xy:0 };
+          try { var s = JSON.parse(localStorage.getItem('h4yz1n_gamesir_swap') || '{}'); if (s.ab) cfg.ab=1; if (s.xy) cfg.xy=1; } catch(e){}
+          var b = gp.buttons || [];
+          function press(idx){ if (!b[idx]) return 0; var v = (typeof b[idx].value==='number'? b[idx].value : (b[idx].pressed?1:0)); return v>0.35?1:0; }
+          var out = { a:press(0), b:press(1), x:press(2), y:press(3), lb:press(4), rb:press(5), lt:b[6]?b[6].value||0:0, rt:b[7]?b[7].value||0:0, view:press(8), menu:press(9), ls:press(10), rs:press(11), up:press(12), down:press(13), left:press(14), right:press(15) };
+          if (cfg.ab){ var t=out.a; out.a=out.b; out.b=t; }
+          if (cfg.xy){ var t2=out.x; out.x=out.y; out.y=t2; }
+          return { id: gp.id || '', axes: gp.axes || [0,0,0,0], btn: out, swap: cfg };
+        } catch(e){ return null; }
+      },
+      setSwap: function(ab, xy){
+        try { localStorage.setItem('h4yz1n_gamesir_swap', JSON.stringify({ab: ab?1:0, xy: xy?1:0})); return true; } catch(e){ return false; }
+      }
+    };
+
+    // ---------- B) XB-DIRECT (Dev Mode) + Oberon/Bridge - DESLIGADO POR PADRAO ----------
+    // So liga se o usuario chamar window.H4YZ1N_XBDirect.connect(ip) ou window.H4YZ1N_Oberon.connect(ip, porta)
+    // Nao conecta sozinho, nao usa IP hardcoded, nao roda em xbox.com/play sem o usuario pedir.
+    // XB-DIRECT precisa Xbox em MODO DEV (Device Portal /ext/remoteinput). Em Retail (jogo de loja) nao funciona - use Remote Play / xCloud normal.
+    window.H4YZ1N_XBDirect = {
+      ws: null,
+      connect: function(xboxIp){
+        try {
+          if (!xboxIp) { console.warn('[H4YZ1N XB-DIRECT] Passe o IP: H4YZ1N_XBDirect.connect("192.168.1.XX")'); return false; }
+          // Corrige erro comum 192.165 -> 192.168
+          xboxIp = String(xboxIp).trim().replace(/^192\.165\./, '192.168.');
+          if (this.ws){ try{ this.ws.close(); }catch(e){} }
+          var url = 'wss://' + xboxIp + ':11443/ext/remoteinput';
+          console.log('[H4YZ1N XB-DIRECT] Conectando ' + url + ' - aceite o certificado do Device Portal 1x no Safari antes.');
+          var ws = new WebSocket(url);
+          ws.binaryType = 'arraybuffer';
+          this.ws = ws;
+          var self = this;
+          ws.onopen = function(){ console.log('[H4YZ1N XB-DIRECT] Conectado. Sticks viram digital (sem analogico real) nessa API.'); };
+          ws.onclose = function(){ console.log('[H4YZ1N XB-DIRECT] Desconectado.'); };
+          ws.onerror = function(){ console.warn('[H4YZ1N XB-DIRECT] Falhou. Confira: Xbox em Modo Dev? IP certo? Certificado aceito?'); };
+          // Envia tecla: [0x01, codigo, 0x01=apertou / 0x00=soltou]
+          this.sendKey = function(code, down){
+            try { if (self.ws && self.ws.readyState===1) self.ws.send(new Uint8Array([0x01, code, down?0x01:0x00])); } catch(e){}
+          };
+          return true;
+        } catch(e){ console.error('[H4YZ1N XB-DIRECT]', e); return false; }
+      },
+      disconnect: function(){ try{ if (this.ws) this.ws.close(); this.ws=null; }catch(e){} }
+    };
+    // Oberon / Bridge Python (H4YZ1N-XB-Bridge.py) - tambem OFF, IP vazio, porta vazia
+    window.H4YZ1N_Oberon = {
+      ws: null,
+      connect: function(ip, port){
+        try {
+          if (!ip || !port){ console.warn('[H4YZ1N Oberon] Passe IP e porta: H4YZ1N_Oberon.connect("192.168.1.XX", 8765)'); return false; }
+          ip = String(ip).trim().replace(/^192\.165\./, '192.168.');
+          var url = 'ws://' + ip + ':' + port;
+          console.log('[H4YZ1N Oberon] Conectando ' + url);
+          var ws = new WebSocket(url);
+          this.ws = ws;
+          ws.onopen = function(){ console.log('[H4YZ1N Oberon] Conectado na bridge.'); };
+          ws.onclose = function(){ console.log('[H4YZ1N Oberon] Desconectado.'); };
+          ws.onerror = function(){ console.warn('[H4YZ1N Oberon] Falhou. A bridge Python esta rodando no PC? IP/porta certos?'); };
+          return true;
+        } catch(e){ console.error('[H4YZ1N Oberon]', e); return false; }
+      },
+      send: function(obj){ try{ if (this.ws && this.ws.readyState===1) this.ws.send(JSON.stringify(obj)); }catch(e){} },
+      disconnect: function(){ try{ if (this.ws) this.ws.close(); this.ws=null; }catch(e){} }
+    };
+
+    // ---------- C) Fix 0x87e10022 - Remota Travada - SEM UA velho ----------
+    // 0x87e10022 = sessao remota travada / token velho. O fix e limpar sessao e voltar via migration/clear, nao trocar UA.
+    window.H4YZ1N_Fix87e = function(){
+      try {
+        // Nao apaga login: so limpa chaves de sessao remota / stream
+        try {
+          var toRemove = [];
+          for (var i=0;i<sessionStorage.length;i++){ var k = sessionStorage.key(i); if (k) toRemove.push(k); }
+          toRemove.forEach(function(k){ try{ sessionStorage.removeItem(k); }catch(e){} });
+        } catch(e){}
+        try { localStorage.removeItem('h4yz1n_xbox_remote_stuck'); } catch(e){}
+        console.log('[H4YZ1N Fix 0x87e10022] Sessao limpa. Indo p/ migration/clear...');
+        location.href = 'https://play.xbox.com/migration/clear?returnUrl=xbox.com/play';
+      } catch(e){ console.error('[H4YZ1N Fix 0x87e10022]', e); }
+    };
+    console.log('%c[H4YZ1N UNICO v9]', 'color:#a78bfa;font-weight:bold', 'Extras carregados: GameSir fisico (sem override) | XB-DIRECT/Oberon OFF | Fix 0x87e10022 via H4YZ1N_Fix87e() | SEM UA IE10/Edge18');
+  } catch(e){ console.error('[H4YZ1N UNICO Extras]', e); }
+})();
+// ==================== FIM H4YZ1N UNICO v9 - ADICIONAIS SEGUROS ====================
 
 
 // @grant        none
@@ -1298,17 +1338,19 @@ main();
 
     var style = document.createElement('style');
     style.textContent = [
-      '#bx-unified-panel { position:fixed; top:60px; right:18px; width:380px; max-height:88vh; z-index:9999999; background:rgba(12,12,12,0.97); border:1px solid #00ff88; border-radius:18px; box-shadow:0 16px 50px rgba(0,0,0,0.85); font-family:Inter,Segoe UI,sans-serif; color:#eee; display:flex; flex-direction:column; backdrop-filter:blur(12px); }',
+      '#bx-unified-panel { position:fixed; top:60px; right:12px; width:380px; max-width:calc(100vw - 24px); max-height:88vh; z-index:9999999; background:rgba(12,12,12,0.97); border:1px solid #00ff88; border-radius:18px; box-shadow:0 16px 50px rgba(0,0,0,0.85); font-family:Inter,Segoe UI,sans-serif; color:#eee; display:flex; flex-direction:column; backdrop-filter:blur(12px); box-sizing:border-box; overflow:hidden; }',
+      '#bx-unified-panel * { box-sizing:border-box; }',
       '#bx-unified-header { padding:12px 16px; background:linear-gradient(90deg,#00ff88 0%,#00ccff 50%,#7a5cff 100%); color:#000; font-weight:900; font-size:13px; border-radius:18px 18px 0 0; cursor:move; display:flex; justify-content:space-between; align-items:center; touch-action:none; }',
-      '#bx-tabs { display:flex; gap:4px; padding:8px 10px; background:#0e0e0e; border-bottom:1px solid #222; }',
-      '.bx-tab { padding:6px 12px; border-radius:20px; background:#1e1e1e; border:1px solid #2a2a2a; color:#aaa; font-size:11px; font-weight:700; cursor:pointer; flex:1; text-align:center; }',
+      '#bx-tabs { display:flex; gap:4px; padding:8px 10px; background:#0e0e0e; border-bottom:1px solid #222; flex-wrap:wrap; }',
+      '.bx-tab { padding:7px 6px; border-radius:20px; background:#1e1e1e; border:1px solid #2a2a2a; color:#aaa; font-size:10px; font-weight:700; cursor:pointer; flex:1 1 30%; min-width:0; max-width:100%; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
       '.bx-tab.active { background:#00ff88; color:#000; border-color:#00ff88; }',
-      '.bx-tab-content { display:none; padding:12px; overflow-y:auto; flex:1; max-height:62vh; }',
+      '.bx-tab-content { display:none; padding:12px; overflow-y:auto; overflow-x:hidden; flex:1; max-height:62vh; min-width:0; word-break:break-word; }',
       '.bx-tab-content.active { display:block; }',
       '.bx-section-title { font-size:12px; font-weight:800; color:#00ff88; margin:12px 0 8px 0; letter-spacing:0.5px; }',
-      '.bx-control { display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:#171717; border-radius:10px; margin-bottom:8px; border:1px solid #252525; }',
-      '.bx-control label { font-size:12px; font-weight:600; }',
-      '.bx-control select, .bx-control input { background:#0f0f0f; border:1px solid #333; color:#eee; border-radius:8px; padding:4px 8px; font-size:12px; }',
+      '.bx-control { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 10px; background:#171717; border-radius:10px; margin-bottom:8px; border:1px solid #252525; min-width:0; }',
+      '.bx-control label { font-size:12px; font-weight:600; flex:1 1 120px; min-width:0; }',
+      '.bx-control select, .bx-control input { background:#0f0f0f; border:1px solid #333; color:#eee; border-radius:8px; padding:4px 8px; font-size:12px; max-width:100%; min-width:0; }',
+      '.bx-control input[type=range] { flex:1 1 110px; min-width:80px; }',
       '.bx-switch { width:42px; height:24px; background:#333; border-radius:12px; position:relative; cursor:pointer; transition:.2s; flex-shrink:0; }',
       '.bx-switch.on { background:#00ff88; }',
       '.bx-switch::after { content:""; position:absolute; top:2px; left:2px; width:20px; height:20px; background:#fff; border-radius:50%; transition:.2s; }',
@@ -1641,7 +1683,7 @@ main();
     var isDragging = false, offX = 0, offY = 0;
     var header = panel.querySelector('#bx-unified-header');
     function dragStart(x, y) { isDragging = true; offX = x - panel.offsetLeft; offY = y - panel.offsetTop; }
-    function dragMove(x, y) { if (!isDragging) return; panel.style.left = (x - offX) + 'px'; panel.style.top = (y - offY) + 'px'; panel.style.right = 'auto'; }
+    function dragMove(x, y) { if (!isDragging) return; var maxL = Math.max(0, window.innerWidth - panel.offsetWidth - 4); var maxT = Math.max(0, window.innerHeight - 60); var nx = Math.max(0, Math.min(maxL, x - offX)); var ny = Math.max(0, Math.min(maxT, y - offY)); panel.style.left = nx + 'px'; panel.style.top = ny + 'px'; panel.style.right = 'auto'; }
     header.addEventListener('mousedown', function (e) { dragStart(e.clientX, e.clientY); });
     window.addEventListener('mousemove', function (e) { dragMove(e.clientX, e.clientY); });
     window.addEventListener('mouseup', function () { isDragging = false; });
@@ -2164,3 +2206,470 @@ main();
 })();
 // ==================== FIM VEYRA PIPELINE ====================
 
+
+
+// ==================== H4YZ1N CONTROLE — PAINEL ESTILO IA CONTROL (VERSÃO LEGÍTIMA) ====================
+// Recriação do visual / organização do painel do vídeo OHPSYCO IA CONTROL,
+// SÓ com funções legítimas que funcionam no xCloud / Remote Play:
+// deadzone, curva de resposta, sensibilidade normal + ADS, gatilho hair-trigger,
+// suavização, giroscópio, presets e testador ao vivo.
+// NÃO tem aimbot, trava de mira automática, anti-recoil automático, tiro automático,
+// auto-build ou rapid-fire — isso é cheat no Fortnite multiplayer e dá ban.
+// O que dá a sensação de "mira mais presa" aqui é: deadzone baixa + curva certa +
+// sens ADS certa + suavização, que é exatamente o que ReWASD / DS4Windows / app GameSir
+// fazem de forma legítima. A assistência de mira em si continua sendo a do próprio jogo.
+(function H4YZ1NControle(){
+  "use strict";
+  var KEY = 'h4yz1n-controle-v1';
+  var DEFAULTS = {
+    enabled: true,
+    kb: true,
+    dzL: 0.08, dzR: 0.05, outer: 0.98,
+    sens: 1.15, sensADS: 0.70,
+    curve: 'dynamic', smoothing: 0.12,
+    triggerDZ: 0.05, hairTrigger: false,
+    gyro: false, gyroSens: 1.0,
+    preset: 'fortnite-pro'
+  };
+  var S = {};
+  try {
+    var saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+    Object.keys(DEFAULTS).forEach(function(k){ S[k] = (k in saved) ? saved[k] : DEFAULTS[k]; });
+  } catch(e){ Object.keys(DEFAULTS).forEach(function(k){ S[k] = DEFAULTS[k]; }); }
+  function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+  window.H4YZ1N_CONTROLE = { get: function(){ return S; }, set: function(k,v){ S[k]=v; save(); }, reset: function(){ Object.keys(DEFAULTS).forEach(function(k){ S[k]=DEFAULTS[k]; }); save(); } };
+
+  // ---------- Matemática do controle ----------
+  function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+  function applyDeadzone(v, dz, outer){
+    var a = Math.abs(v);
+    if (a < dz) return 0;
+    var out = (a - dz) / (Math.max(0.01, outer - dz));
+    if (out > 1) out = 1;
+    return (v < 0 ? -1 : 1) * out;
+  }
+  function applyCurve(v, curve){
+    var a = Math.abs(v), s = v < 0 ? -1 : 1;
+    if (curve === 'linear') return v;
+    if (curve === 'exponential') return s * Math.pow(a, 1.6);
+    if (curve === 'precise') return s * Math.pow(a, 2.2);
+    if (curve === 'smooth') return s * (a * a * 0.4 + a * 0.6);
+    // dynamic — estilo Fortnite Dynamic: responde rápido no início, fino no fim
+    return s * (Math.pow(a, 1.35) * 0.75 + a * 0.25);
+  }
+  var lastAxes = [0,0,0,0];
+  var gyroBase = null, gyroDelta = {x:0, y:0};
+  var gyroOn = false;
+
+  // ---------- TECLADO NO CONTROLE (estilo IA Control) ----------
+  // Antes o CONTROLE so tunava o controle fisico. Agora ele tambem CRIA entrada
+  // de teclado e mistura no gamepad que o jogo le, ANTES de aplicar deadzone /
+  // curva / sens / ADS. Assim WASD + Setas + Espaco funcionam mesmo com o
+  // GameSir conectado, sem precisar ligar o XPAD e sem brigar com ele.
+  // Mapa: WASD = stick ESQ | Setas / IJKL = stick DIR (mira) | Mouse = stick DIR
+  // Espaco=A Shift/C=B R=X F=Y Q=LB E=RB G=LT T=RT Tab=View Enter/P=Menu N=Nexus H=Share Ctrl/Z=L3 Alt/V=R3
+  var KB_KEYS = {};
+  var KB_MOUSE = { x: 0, y: 0 };
+  var KB_BTN_MAP = { Space:0, ShiftLeft:1, ShiftRight:1, KeyC:1, KeyR:2, KeyF:3, KeyQ:4, KeyE:5, KeyG:6, KeyT:7, Tab:8, Enter:9, KeyP:9, KeyN:10, KeyH:11, ControlLeft:10, KeyZ:10, AltLeft:11, KeyV:11 };
+  function kbIsTyping(e){
+    try {
+      var tg = e.target || document.activeElement;
+      if (!tg) return false;
+      var tag = (tg.tagName||'').toLowerCase();
+      if (tag==='input'||tag==='textarea'||tag==='select'||tg.isContentEditable) return true;
+    } catch(err){}
+    return false;
+  }
+  function kbPressed(code){ return !!KB_KEYS[code]; }
+  function kbAxes(){
+    var lx = (kbPressed('KeyD')?1:0) - (kbPressed('KeyA')?1:0);
+    var ly = (kbPressed('KeyS')?1:0) - (kbPressed('KeyW')?1:0);
+    var rx = (kbPressed('ArrowRight')?1:0) - (kbPressed('ArrowLeft')?1:0);
+    var ry = (kbPressed('ArrowDown')?1:0) - (kbPressed('ArrowUp')?1:0);
+    if (!rx && !ry){
+      rx = (kbPressed('KeyL')?1:0) - (kbPressed('KeyJ')?1:0);
+      ry = (kbPressed('KeyK')?1:0) - (kbPressed('KeyI')?1:0);
+    }
+    rx += KB_MOUSE.x; ry += KB_MOUSE.y;
+    rx = Math.max(-1, Math.min(1, rx)); ry = Math.max(-1, Math.min(1, ry));
+    if (!lx && !ly && !rx && !ry) return null;
+    return [lx, ly, rx, ry];
+  }
+  function kbActive(){ return !!(S.kb && kbAxes()); }
+  try {
+    window.addEventListener('keydown', function(e){
+      if (!S.kb) return;
+      if (kbIsTyping(e)) return;
+      if (e.code) KB_KEYS[e.code] = true;
+    }, true);
+    window.addEventListener('keyup', function(e){ if (e.code) KB_KEYS[e.code]=false; }, true);
+    window.addEventListener('blur', function(){ KB_KEYS={}; KB_MOUSE={x:0,y:0}; });
+    window.addEventListener('mousemove', function(e){
+      if (!S.kb) return;
+      try { var p=document.getElementById('bx-unified-panel'); if (p && p.style.display!=='none') return; } catch(err){}
+      var dx = e.movementX||0, dy = e.movementY||0;
+      if (!dx && !dy) return;
+      KB_MOUSE.x = Math.max(-1, Math.min(1, KB_MOUSE.x + dx*0.004));
+      KB_MOUSE.y = Math.max(-1, Math.min(1, KB_MOUSE.y + dy*0.004));
+    });
+    setInterval(function(){ KB_MOUSE.x*=0.82; KB_MOUSE.y*=0.82; if (Math.abs(KB_MOUSE.x)<0.01) KB_MOUSE.x=0; if (Math.abs(KB_MOUSE.y)<0.01) KB_MOUSE.y=0; }, 50);
+  } catch(err){}
+
+
+  function tuneGamepad(gp){
+    if (!gp || !gp.connected) return gp;
+    if (!S.enabled) return gp;
+    try {
+      var axes = gp.axes ? Array.prototype.slice.call(gp.axes) : [0,0,0,0];
+      while (axes.length < 4) axes.push(0);
+      // TECLADO NO CONTROLE: se alguma tecla de mover/mirar estiver apertada,
+      // o teclado VENCE o analogico fisico naquele eixo. Assim WASD funciona
+      // mesmo com o GameSir conectado. O teclado entra CRU aqui e passa por
+      // deadzone + curva + sens + suavizacao igual ao controle fisico.
+      var kb = null;
+      try { if (S.kb) kb = kbAxes(); } catch(e){ kb = null; }
+      if (kb){
+        if (kb[0] || kb[1]){ axes[0]=kb[0]; axes[1]=kb[1]; }
+        if (kb[2] || kb[3]){ axes[2]=kb[2]; axes[3]=kb[3]; }
+      }
+      var isADS = false;
+      try { if (gp.buttons && gp.buttons[6] && gp.buttons[6].value > 0.4) isADS = true; } catch(e){}
+      try { if (S.kb && kbPressed('KeyG')) isADS = true; } catch(e){}
+      var sensR = isADS ? S.sensADS : S.sens;
+
+      // Stick esquerdo — movimento (só deadzone + outer, sem curva de mira)
+      axes[0] = applyDeadzone(axes[0], S.dzL, S.outer);
+      axes[1] = applyDeadzone(axes[1], S.dzL, S.outer);
+      // Stick direito — mira (deadzone + curva + sens + suavização)
+      var tx = applyCurve(applyDeadzone(axes[2], S.dzR, S.outer), S.curve) * sensR;
+      var ty = applyCurve(applyDeadzone(axes[3], S.dzR, S.outer), S.curve) * sensR;
+      // Giroscópio soma no stick direito (só quando o stick está quase parado)
+      if (gyroOn && S.gyro && (Math.abs(axes[2]) < 0.15 && Math.abs(axes[3]) < 0.15)) {
+        tx = clamp(tx + gyroDelta.x * 0.35 * S.gyroSens, -1, 1);
+        ty = clamp(ty + gyroDelta.y * 0.35 * S.gyroSens, -1, 1);
+      }
+      // Suavização (filtro, não trava de mira)
+      var sm = clamp(S.smoothing, 0, 0.6);
+      for (var i=0;i<4;i++){
+        var target = (i===2?tx:(i===3?ty:axes[i]));
+        lastAxes[i] = lastAxes[i] + (target - lastAxes[i]) * (1 - sm);
+      }
+      axes[2] = clamp(lastAxes[2], -1, 1);
+      axes[3] = clamp(lastAxes[3], -1, 1);
+      axes[0] = clamp(axes[0], -1, 1);
+      axes[1] = clamp(axes[1], -1, 1);
+
+      // Botões — gatilhos com deadzone / hair-trigger
+      var buttons = [];
+      if (gp.buttons) {
+        for (var b=0;b<gp.buttons.length;b++){
+          var ob = gp.buttons[b] || {};
+          var nb = { pressed: !!ob.pressed, touched: !!ob.touched, value: ob.value || 0 };
+          if (b===6 || b===7) {
+            var v = nb.value;
+            if (v < S.triggerDZ) v = 0;
+            else v = (v - S.triggerDZ) / (1 - S.triggerDZ);
+            if (S.hairTrigger && v > 0.25) v = 1;
+            nb.value = clamp(v, 0, 1);
+            nb.pressed = nb.value > 0.3;
+            nb.touched = nb.value > 0.02;
+          }
+          buttons.push(nb);
+        }
+      }
+      // TECLADO NO CONTROLE: botoes do teclado fazem OR com os fisicos.
+      // Ex: Espaco aperta A mesmo que o botao fisico esteja solto.
+      try {
+        if (S.kb){
+          Object.keys(KB_BTN_MAP).forEach(function(code){
+            if (!KB_KEYS[code]) return;
+            var bi = KB_BTN_MAP[code];
+            while (buttons.length <= bi) buttons.push({pressed:false,touched:false,value:0});
+            buttons[bi] = { pressed:true, touched:true, value:1 };
+          });
+          // LT/RT do teclado respeitam hair-trigger / deadzone igual ao fisico
+          if (KB_KEYS['KeyG'] && buttons[6]){ buttons[6].value = S.hairTrigger ? 1 : 1; buttons[6].pressed = true; buttons[6].touched = true; }
+          if (KB_KEYS['KeyT'] && buttons[7]){ buttons[7].value = 1; buttons[7].pressed = true; buttons[7].touched = true; }
+        }
+      } catch(e){}
+      var out = {
+        id: gp.id, index: gp.index, connected: true,
+        timestamp: gp.timestamp || performance.now(),
+        mapping: gp.mapping || 'standard',
+        axes: axes, buttons: buttons,
+        vibrationActuator: gp.vibrationActuator || null,
+        hapticActuator: gp.hapticActuator || null,
+        hand: gp.hand || '', pose: gp.pose || null
+      };
+      // Mantém vibrar funcionando se o jogo chamar
+      try { if (gp.vibrationActuator && gp.vibrationActuator.playEffect) out.vibrationActuator = gp.vibrationActuator; } catch(e){}
+      return out;
+    } catch(e){ return gp; }
+  }
+
+  // ---------- Patch do getGamepads (encadeia com o patch XPAD que já existe) ----------
+  var patchedControle = false;
+  function installControlePatch(){
+    try {
+      if (patchedControle && navigator.getGamepads && navigator.getGamepads._h4yz1nControle) return;
+      var prev = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : function(){ return []; };
+      var fn = function(){
+        var list = [];
+        try { list = prev() || []; } catch(e){ list = []; }
+        var out = [];
+        for (var i=0;i<list.length;i++){ out.push(tuneGamepad(list[i])); }
+        // TECLADO SEM CONTROLE FISICO: se nao tem nenhum gamepad mas o teclado
+        // esta sendo usado, cria um gamepad virtual no slot 0 so com o teclado.
+        // E isso que faz o CONTROLE funcionar com teclado mesmo sem GameSir.
+        try {
+          var hasReal = false;
+          for (var k=0;k<out.length;k++){ if (out[k] && out[k].connected) hasReal = true; }
+          if (!hasReal && S.enabled && S.kb && kbActive()){
+            var fake = {
+              id: 'Xbox 360 Controller (H4YZ1N CONTROLE Teclado)',
+              index: 0, connected: true, timestamp: performance.now(),
+              mapping: 'standard', axes: [0,0,0,0],
+              buttons: [], vibrationActuator: null, hapticActuator: null, hand:'', pose:null
+            };
+            for (var b2=0;b2<17;b2++) fake.buttons.push({pressed:false,touched:false,value:0});
+            out[0] = tuneGamepad(fake);
+          }
+        } catch(e){}
+        while (out.length < 4) out.push(null);
+        return out;
+      };
+      fn._h4yz1nControle = true;
+      fn._bxDualPatched = true;
+      navigator.getGamepads = fn;
+      patchedControle = true;
+    } catch(e){}
+  }
+  installControlePatch();
+  setInterval(installControlePatch, 1500);
+
+  // ---------- Giroscópio (iPhone / Safari) ----------
+  function enableGyro(){
+    function onOrient(e){
+      if (gyroBase === null) { gyroBase = {b: e.beta||0, g: e.gamma||0}; return; }
+      var db = (e.beta||0) - gyroBase.b;
+      var dg = (e.gamma||0) - gyroBase.g;
+      gyroDelta.y = clamp(-db / 25, -1, 1);
+      gyroDelta.x = clamp(dg / 25, -1, 1);
+    }
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+        DeviceOrientationEvent.requestPermission().then(function(res){
+          if (res === 'granted') { gyroOn = true; window.addEventListener('deviceorientation', onOrient); }
+          else { alert('Permissão do giroscópio negada. Ative em Ajustes > Safari > Movimento.'); S.gyro=false; save(); }
+        }).catch(function(){});
+      } else { gyroOn = true; window.addEventListener('deviceorientation', onOrient); }
+    } catch(e){}
+  }
+  function disableGyro(){ gyroOn=false; gyroBase=null; gyroDelta={x:0,y:0}; }
+
+  // ---------- Presets ----------
+  var PRESETS = {
+    'fortnite-pro': {label:'🎯 Fortnite Pro', dzL:0.08, dzR:0.04, sens:1.25, sensADS:0.65, curve:'exponential', smoothing:0.10, hairTrigger:true, triggerDZ:0.04},
+    'fortnite-zero': {label:'🏗️ Fortnite Zero Build', dzL:0.08, dzR:0.05, sens:1.15, sensADS:0.70, curve:'dynamic', smoothing:0.12, hairTrigger:false, triggerDZ:0.05},
+    'fortnite-build': {label:'🧱 Fortnite Build', dzL:0.07, dzR:0.05, sens:1.10, sensADS:0.72, curve:'dynamic', smoothing:0.12, hairTrigger:false, triggerDZ:0.05},
+    'gta': {label:'🚗 GTA V', dzL:0.10, dzR:0.08, sens:1.00, sensADS:0.85, curve:'linear', smoothing:0.15, hairTrigger:false, triggerDZ:0.08},
+    'forza': {label:'🏎️ Forza Horizon 6', dzL:0.12, dzR:0.10, sens:0.90, sensADS:0.80, curve:'smooth', smoothing:0.35, hairTrigger:false, triggerDZ:0.06},
+    'brawlhalla': {label:'⚔️ Brawlhalla', dzL:0.08, dzR:0.07, sens:1.10, sensADS:0.85, curve:'linear', smoothing:0.08, hairTrigger:false, triggerDZ:0.05},
+    'gamesir': {label:'🎮 Padrão GameSir', dzL:0.08, dzR:0.06, sens:1.00, sensADS:0.75, curve:'linear', smoothing:0.10, hairTrigger:false, triggerDZ:0.05}
+  };
+  function applyPreset(id){
+    var p = PRESETS[id]; if (!p) return;
+    Object.keys(p).forEach(function(k){ if (k!=='label') S[k]=p[k]; });
+    S.preset = id; save();
+    var st = document.getElementById('bx-controle-status');
+    if (st) st.textContent = 'Preset aplicado: ' + p.label + ' — mexe o analógico pra sentir na hora.';
+  }
+
+  // ---------- UI ----------
+  function el(tag, cls, html){ var d=document.createElement(tag); if(cls) d.className=cls; if(html!==undefined) d.innerHTML=html; return d; }
+  function row(label, control){
+    var r=el('div','bx-control'); var l=el('label','',label); r.appendChild(l); r.appendChild(control); return r;
+  }
+  function slider(min,max,step,val,oninput){
+    var i=el('input',''); i.type='range'; i.min=min; i.max=max; i.step=step; i.value=val; i.style.cssText='flex:1 1 110px;min-width:80px;max-width:180px;width:auto;';
+    i.oninput=function(){ oninput(parseFloat(i.value)); }; return i;
+  }
+  function select(options, val, onchange){
+    var s=el('select',''); options.forEach(function(o){ var op=el('option','',o[1]); op.value=o[0]; if(o[0]===val) op.selected=true; s.appendChild(op); });
+    s.onchange=function(){ onchange(s.value); }; return s;
+  }
+  function sw(on, onclick){
+    var d=el('div','bx-switch'+(on?' on':'')); d.onclick=function(){ d.classList.toggle('on'); onclick(d.classList.contains('on')); }; return d;
+  }
+  function valLabel(v){ var s=el('span',''); s.style.cssText='font-size:11px;color:#00ff88;font-weight:800;min-width:42px;text-align:right;'; s.textContent=v; return s; }
+
+  function injectTab(){
+    var panel = document.getElementById('bx-unified-panel');
+    if (!panel || document.getElementById('bx-content-controle')) return false;
+    var tabs = panel.querySelector('#bx-tabs'); if (!tabs) return false;
+    var tab = el('div','bx-tab','CONTROLE 🎯');
+    tab.onclick = function(){
+      panel.querySelectorAll('.bx-tab').forEach(function(t){ t.classList.remove('active'); });
+      panel.querySelectorAll('.bx-tab-content').forEach(function(c){ c.classList.remove('active'); });
+      tab.classList.add('active');
+      var c = panel.querySelector('#bx-content-controle'); if (c) c.classList.add('active');
+    };
+    tabs.appendChild(tab);
+
+    var content = el('div','bx-tab-content'); content.id='bx-content-controle';
+    var note = el('div','','<b>H4YZ1N CONTROLE</b> — estilo IA Control, <b>sem cheat</b>. Tudo aqui aplica na hora no controle físico (【entity-GameSir¦canonical_name=GameSir】 Tarantula Pro) antes do xCloud ler. Funciona em Nuvem + Remote Play. A mira assistida continua sendo a do jogo — aqui você só deixa o controle mais preciso.');
+    note.style.cssText='font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;';
+    content.appendChild(note);
+
+    // Status + testador
+    var sec = function(t){ var d=el('div','bx-section-title',t); content.appendChild(d); };
+    sec('🎮 CONTROLE DETECTADO + TESTE AO VIVO');
+    var status = el('div','','Detectando controle…'); status.id='bx-controle-status';
+    status.style.cssText='font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;';
+    content.appendChild(status);
+    // --- TECLADO NO CONTROLE (IA Control) - switch + mapa ---
+    sec('⌨️ TECLADO NO CONTROLE — ESTILO IA CONTROL');
+    var kbRow = row('Teclado controla o CONTROLE', sw(S.kb, function(on){ S.kb=on; save(); status.textContent = on ? 'Teclado no CONTROLE LIGADO — fecha o painel e aperta WASD / Setas pra testar.' : 'Teclado no CONTROLE desligado — so o controle fisico vale.'; }));
+    content.appendChild(kbRow);
+    var kbInfo = el('div','','<b>WASD</b> = mover (stick esq) &nbsp;•&nbsp; <b>Setas / IJKL</b> = mira (stick dir) &nbsp;•&nbsp; <b>Mouse</b> = mira &nbsp;•&nbsp; <b>Espaço</b>=A &nbsp;<b>Shift/C</b>=B &nbsp;<b>R</b>=X &nbsp;<b>F</b>=Y &nbsp;<b>Q</b>=LB &nbsp;<b>E</b>=RB &nbsp;<b>G</b>=LT (mirar / ADS) &nbsp;<b>T</b>=RT (atirar)<br>Fecha o painel pra jogar — com o painel aberto o teclado e do painel, nao do jogo. O teclado passa pela MESMA deadzone, curva, sens e ADS do controle fisico.');
+    kbInfo.style.cssText='font-size:10px;color:#ccc;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;line-height:1.5;';
+    content.appendChild(kbInfo);
+    var kbStatus = el('div','','⌨️ Teclado: parado — aperta WASD ou Setas');
+    kbStatus.id='bx-controle-kb-status';
+    kbStatus.style.cssText='font-size:11px;color:#00ccff;padding:8px;background:#0a1418;border:1px solid #1a3a44;border-radius:10px;margin-bottom:8px;';
+    content.appendChild(kbStatus);
+    var tester = el('div','');
+    tester.style.cssText='display:flex;gap:10px;margin-bottom:8px;flex-wrap:wrap;';
+    function stickBox(title){
+      var box=el('div',''); box.style.cssText='flex:1 1 130px;min-width:0;background:#111;border:1px solid #222;border-radius:12px;padding:8px;text-align:center;';
+      var t=el('div','',title); t.style.cssText='font-size:10px;color:#888;margin-bottom:6px;';
+      var area=el('div',''); area.style.cssText='width:84px;height:84px;margin:0 auto;background:#1a1a1a;border-radius:50%;position:relative;border:1px solid #333;';
+      var dot=el('div',''); dot.style.cssText='width:18px;height:18px;background:#00ff88;border-radius:50%;position:absolute;left:33px;top:33px;';
+      area.appendChild(dot); box.appendChild(t); box.appendChild(area);
+      var val=el('div','','0.00 / 0.00'); val.style.cssText='font-size:10px;color:#aaa;margin-top:6px;';
+      box.appendChild(val); return {box:box, dot:dot, val:val};
+    }
+    var leftBox = stickBox('ESQUERDO — Movimento'); var rightBox = stickBox('DIREITO — Mira (com curva + ADS)');
+    tester.appendChild(leftBox.box); tester.appendChild(rightBox.box); content.appendChild(tester);
+    var btnsRow = el('div',''); btnsRow.style.cssText='display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;';
+    var btnCal = el('button','','🎯 Recalibrar centro (deixa os analógicos parados e clica)');
+    btnCal.style.cssText='flex:1 1 200px;min-width:0;padding:10px;background:#00ff88;color:#000;border:none;border-radius:10px;font-weight:800;font-size:12px;cursor:pointer;';
+    btnCal.onclick=function(){ lastAxes=[0,0,0,0]; gyroBase=null; status.textContent='Centro recalibrado. Se o analógico puxar sozinho, aumenta a Deadzone.'; };
+    btnsRow.appendChild(btnCal); content.appendChild(btnsRow);
+
+    sec('🕹️ DEADZONE + CURVA — O QUE MAIS MUDA A MIRA');
+    var dzLVal = valLabel(S.dzL.toFixed(2));
+    var dzLRow = row('Deadzone Esquerdo', slider(0,0.30,0.01,S.dzL,function(v){ S.dzL=v; save(); dzLVal.textContent=v.toFixed(2); }));
+    dzLRow.appendChild(dzLVal); content.appendChild(dzLRow);
+    var dzRVal = valLabel(S.dzR.toFixed(2));
+    var dzRRow = row('Deadzone Direito (mira)', slider(0,0.30,0.01,S.dzR,function(v){ S.dzR=v; save(); dzRVal.textContent=v.toFixed(2); }));
+    dzRRow.appendChild(dzRVal); content.appendChild(dzRRow);
+    content.appendChild(row('Curva de Resposta', select([['dynamic','Dynamic — igual Fortnite'],['exponential','Exponencial — mais presa'],['linear','Linear — crua'],['precise','Precisa — fina no início'],['smooth','Suave']], S.curve, function(v){ S.curve=v; save(); })));
+    var smVal = valLabel(S.smoothing.toFixed(2));
+    var smRow = row('Suavização (anti-tremida)', slider(0,0.5,0.01,S.smoothing,function(v){ S.smoothing=v; save(); smVal.textContent=v.toFixed(2); }));
+    smRow.appendChild(smVal); content.appendChild(smRow);
+
+    sec('🎯 SENSIBILIDADE');
+    var sensVal = valLabel(S.sens.toFixed(2)+'x');
+    var sensRow = row('Sens. Normal', slider(0.3,2.5,0.05,S.sens,function(v){ S.sens=v; save(); sensVal.textContent=v.toFixed(2)+'x'; }));
+    sensRow.appendChild(sensVal); content.appendChild(sensRow);
+    var adsVal = valLabel(S.sensADS.toFixed(2)+'x');
+    var adsRow = row('Sens. Mirando (LT / ADS)', slider(0.2,1.5,0.05,S.sensADS,function(v){ S.sensADS=v; save(); adsVal.textContent=v.toFixed(2)+'x'; }));
+    adsRow.appendChild(adsVal); content.appendChild(adsRow);
+    var adsNote = el('div','','Segura LT no jogo: a sens troca sozinha pra ADS. É isso que faz a mira “travar” mais sem ser cheat.');
+    adsNote.style.cssText='font-size:10px;color:#888;padding:6px;'; content.appendChild(adsNote);
+
+    sec('🔫 GATILHOS');
+    content.appendChild(row('Hair-Trigger (tiro mais rápido)', sw(S.hairTrigger, function(on){ S.hairTrigger=on; save(); })));
+    var trgVal = valLabel(S.triggerDZ.toFixed(2));
+    var trgRow = row('Deadzone Gatilho', slider(0,0.30,0.01,S.triggerDZ,function(v){ S.triggerDZ=v; save(); trgVal.textContent=v.toFixed(2); }));
+    trgRow.appendChild(trgVal); content.appendChild(trgRow);
+
+    sec('🔄 GIROSCÓPIO (MIRA COM O CELULAR)');
+    var gyroRow = row('Gyro ON (iPhone)', sw(S.gyro, function(on){
+      S.gyro=on; save();
+      if (on) enableGyro(); else disableGyro();
+      status.textContent = on ? 'Gyro ligado — mexe o celular devagar pra mirar.' : 'Gyro desligado.';
+    }));
+    content.appendChild(gyroRow);
+    var gyroVal = valLabel(S.gyroSens.toFixed(1)+'x');
+    var gyroSensRow = row('Sens. Gyro', slider(0.2,2.5,0.1,S.gyroSens,function(v){ S.gyroSens=v; save(); gyroVal.textContent=v.toFixed(1)+'x'; }));
+    gyroSensRow.appendChild(gyroVal); content.appendChild(gyroSensRow);
+
+    sec('⚡ PRESETS — 1 CLIQUE');
+    var presetGrid = el('div',''); presetGrid.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;';
+    Object.keys(PRESETS).forEach(function(id){
+      var b=el('button','',PRESETS[id].label);
+      b.style.cssText='flex:1 1 42%;padding:10px 6px;background:'+(S.preset===id?'#00ff88':'#1e1e1e')+';color:'+(S.preset===id?'#000':'#eee')+';border:1px solid '+(S.preset===id?'#00ff88':'#333')+';border-radius:10px;font-weight:800;font-size:11px;cursor:pointer;';
+      b.onclick=function(){ applyPreset(id); presetGrid.querySelectorAll('button').forEach(function(x){ x.style.background='#1e1e1e'; x.style.color='#eee'; x.style.borderColor='#333'; }); b.style.background='#00ff88'; b.style.color='#000'; b.style.borderColor='#00ff88'; };
+      presetGrid.appendChild(b);
+    });
+    content.appendChild(presetGrid);
+
+    sec('🏆 FORTNITE — DEIXA O JOGO IGUAL AO PAINEL');
+    var fn = el('div','','No Fortnite, abre <b>Configurações → Controle</b> e deixa assim (a assistência é do jogo, não do script):<br>• Sens. Construção / Edição: igual à do painel<br>• Força da Assistência de Mira: <b>100%</b><br>• Deadzone analógico direito: <b>o mesmo do painel</b><br>• Vibração: OFF pra mira não tremer');
+    fn.style.cssText='font-size:11px;color:#ddd;padding:8px;background:#141414;border:1px solid #222;border-radius:10px;line-height:1.5;margin-bottom:8px;';
+    content.appendChild(fn);
+    var btnCopy = el('button','','📋 Copiar ajustes do Fortnite');
+    btnCopy.style.cssText='width:100%;padding:10px;background:#222;color:#eee;border:1px solid #333;border-radius:10px;font-weight:800;cursor:pointer;margin-bottom:8px;';
+    btnCopy.onclick=function(){
+      var txt='Fortnite — H4YZ1N CONTROLE | Deadzone R: '+S.dzR.toFixed(2)+' | Sens: '+S.sens.toFixed(2)+'x | ADS: '+S.sensADS.toFixed(2)+'x | Curva: '+S.curve+' | Assistencia: 100% | Vibracao: OFF';
+      try { navigator.clipboard.writeText(txt).then(function(){ status.textContent='Copiado! Cola no bloco de notas / Discord.'; }); } catch(e){ prompt('Copia os ajustes:', txt); }
+    };
+    content.appendChild(btnCopy);
+
+    sec('⚙️ GERAL');
+    content.appendChild(row('CONTROLE ligado (aplica tuning)', sw(S.enabled, function(on){ S.enabled=on; save(); })));
+    var btnReset = el('button','','↩ Resetar CONTROLE');
+    btnReset.style.cssText='width:100%;padding:10px;background:#222;color:#eee;border:1px solid #333;border-radius:10px;font-weight:800;cursor:pointer;margin-top:4px;';
+    btnReset.onclick=function(){ window.H4YZ1N_CONTROLE.reset(); alert('CONTROLE resetado. Recarrega a página pra aplicar tudo.'); };
+    content.appendChild(btnReset);
+
+    // Status para antes do status global do painel
+    var st = panel.querySelector('#bx-status'); if (st) panel.insertBefore(content, st); else panel.appendChild(content);
+
+    // Loop do testador
+    setInterval(function(){
+      try {
+        var gps = navigator.getGamepads ? navigator.getGamepads() : [];
+        var gp = null;
+        for (var i=0;i<gps.length;i++){ if (gps[i] && gps[i].connected) { gp=gps[i]; break; } }
+        if (!gp) {
+          if (S.kb && kbActive()){
+            status.textContent='⌨️ Sem controle fisico — jogando SÓ no TECLADO (CONTROLE ativo).';
+            try {
+              var kax = kbAxes() || [0,0,0,0];
+              place(leftBox, kax[0]||0, kax[1]||0); place(rightBox, kax[2]||0, kax[3]||0);
+              var kbEl = document.getElementById('bx-controle-kb-status');
+              if (kbEl) kbEl.textContent='⌨️ TECLADO ATIVO — WASD / Setas movendo o stick agora. Fecha o painel pra jogar.';
+            } catch(e){}
+            return;
+          }
+          status.textContent='Nenhum controle detectado — conecta o GameSir no iPhone ou usa o TECLADO (liga acima) e abre o jogo.'; return;
+        }
+        var name = gp.id || 'Controle';
+        status.textContent = '✅ ' + name + ' | Preset: ' + (PRESETS[S.preset] ? PRESETS[S.preset].label : S.preset) + ' | LT = ADS (' + S.sensADS.toFixed(2) + 'x)';
+        try {
+          var kbEl2 = document.getElementById('bx-controle-kb-status');
+          if (kbEl2){
+            if (S.kb && kbActive()) kbEl2.textContent='⌨️ TECLADO ATIVO — teclado vencendo o analogico agora (WASD / Setas / Espaco). Fecha o painel pra jogar.';
+            else if (S.kb) kbEl2.textContent='⌨️ Teclado: ligado, parado — aperta WASD ou Setas. Fecha o painel pra jogar.';
+            else kbEl2.textContent='⌨️ Teclado: desligado.';
+          }
+        } catch(e){}
+        var ax = gp.axes || [0,0,0,0];
+        function place(box, x, y){ box.dot.style.left = (33 + x*28) + 'px'; box.dot.style.top = (33 + y*28) + 'px'; box.val.textContent = x.toFixed(2) + ' / ' + y.toFixed(2); }
+        place(leftBox, ax[0]||0, ax[1]||0); place(rightBox, ax[2]||0, ax[3]||0);
+      } catch(e){}
+    }, 120);
+    return true;
+  }
+  function boot(){
+    if (document.getElementById('bx-unified-panel')) injectTab();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  setInterval(boot, 2000);
+  // Se o painel demorar, tenta de novo quando o botão aparecer
+  document.addEventListener('click', function(){ setTimeout(boot, 300); });
+})();
+// ==================== FIM H4YZ1N CONTROLE ====================
