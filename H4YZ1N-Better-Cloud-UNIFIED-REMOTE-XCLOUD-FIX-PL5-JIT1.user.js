@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         H4YZ1N-Better Cloud UNIFIED - Force Old Site + DLSS5 + RHI + GTA
 // @namespace    https://www.instagram.com/xzfelipezs
-// @version      9.3.0-h4yz1n-lowlag
-// @description  H4YZ1N-Better Cloud UNICO v9.3 — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag, BTR 5Mb) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR travado 5Mb + jitterBuffer 120ms) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
+// @version      9.4.0-h4yz1n-btr-unlock
+// @description  H4YZ1N-Better Cloud UNICO v9.4 — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
 // @author       H4YZ1N — Felipe S. D. Santos (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
@@ -230,21 +230,30 @@
 })();
 // ==================== FIM FORÇA OPT-OUT ====================
 
-// ==================== H4YZ1N FIX PL / BTR 5 / JIT 1 - Xbox One ====================
-// PL (packets lost) subindo, BTR travado em 5, JIT em 1
-// Causa: bitrate ilimitado tentava subir p/ 15Mb, estourava buffer, perdia pacote.
-// Fix: trava BTR em 5 Mb/s, jitterBuffer 120ms, nao deixa subir.
+// ==================== H4YZ1N FIX PL / JIT 1 + BTR DESTRAVADO v9.4 - Xbox One ====================
+// v9.4: BTR DESTRAVADO por padrao, a pedido do usuario. A trava de 5 Mb da v9.3
+// (b=AS:5000 no SDP + maxBitrate 5.000.000) virou fallback: so vale quando o
+// toggle "BTR destravado" esta DESLIGADO (localStorage h4yz1n_btr_unlocked='0').
+// Destravado, o SDP sai sem b=AS/b=TIAS e o servidor negocia o bitrate livre.
+// O jitterBufferTarget de 120ms continua sempre, destravado ou nao.
+// PL alto com BTR livre? Desliga o "BTR destravado" e a trava de 5 Mb volta.
 (function H4YZ1N_Fix_PL_JIT(){
   try {
-    var FIX_BTR_KBPS = 5000;
+    var FIX_BTR_KBPS = 5000; // valor do fallback (trava), em kbps no SDP
     var FIX_BTR_BPS = FIX_BTR_KBPS * 1000;
     var JIT_TARGET_MS = 120;
+    var BTR_UNLOCK_KEY = 'h4yz1n_btr_unlocked';
+    function btrLocked(){
+      try { var v = localStorage.getItem(BTR_UNLOCK_KEY); if (v === null) return false; return v !== '1' && v !== 'true'; } catch (e) { return false; }
+    }
     function patchSdp(sdp){
       if (!sdp) return sdp;
       try {
         sdp = sdp.replace(/b=AS:\d+\r?\n/g, '');
         sdp = sdp.replace(/b=TIAS:\d+\r?\n/g, '');
-        sdp = sdp.replace(/(m=video[^\r\n]*\r?\n)/g, '$1b=AS:' + FIX_BTR_KBPS + '\r\n');
+        // v9.4: so injeta b=AS:5000 quando a trava esta ligada (fallback).
+        // Destravado, deixa o SDP sem teto: o servidor negocia o BTR livre.
+        if (btrLocked()) sdp = sdp.replace(/(m=video[^\r\n]*\r?\n)/g, '$1b=AS:' + FIX_BTR_KBPS + '\r\n');
       } catch(e){}
       return sdp;
     }
@@ -266,7 +275,8 @@
         try {
           if (params && params.encodings) {
             params.encodings.forEach(function(enc){
-              if (!enc.maxBitrate || enc.maxBitrate > FIX_BTR_BPS) enc.maxBitrate = FIX_BTR_BPS;
+              // v9.4: teto de maxBitrate so quando a trava esta ligada (fallback).
+              if (btrLocked() && (!enc.maxBitrate || enc.maxBitrate > FIX_BTR_BPS)) enc.maxBitrate = FIX_BTR_BPS;
               if (!enc.maxFramerate) enc.maxFramerate = 60;
             });
           }
@@ -277,7 +287,8 @@
     // v9.3 jitterBufferTarget REAL: o setInterval de 5s era VAZIO — o jitter
     // nunca era aplicado de verdade. Agora rastreia as RTCPeerConnections
     // criadas depois do script e aplica jitterBufferTarget=120ms nos
-    // receivers + reaplica o teto de 5Mb nos senders a cada 5s.
+    // receivers. O teto de 5Mb nos senders so e reaplicado quando a trava
+    // esta ligada (fallback v9.4); destravado, so o jitter e aplicado.
     var _pcs = [];
     try {
       var _OrigPC = window.RTCPeerConnection;
@@ -294,13 +305,16 @@
           try {
             var recs = pc.getReceivers ? pc.getReceivers() : [];
             recs.forEach(function (r) { try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = JIT_TARGET_MS; } catch (e2) {} });
+            // v9.4: teto de 5Mb nos senders so quando a trava esta ligada.
+            if (!btrLocked()) return;
             var sends = pc.getSenders ? pc.getSenders() : [];
             sends.forEach(function (snd) {
               try {
                 var pr = snd.getParameters ? snd.getParameters() : null;
                 if (pr && pr.encodings) {
-                  pr.encodings.forEach(function (enc) { if (enc.maxBitrate && enc.maxBitrate > FIX_BTR_BPS) enc.maxBitrate = FIX_BTR_BPS; });
-                  if (snd.setParameters) snd.setParameters(pr).catch(function () {});
+                  var changed = false;
+                  pr.encodings.forEach(function (enc) { if (enc.maxBitrate && enc.maxBitrate > FIX_BTR_BPS) { enc.maxBitrate = FIX_BTR_BPS; changed = true; } });
+                  if (changed && snd.setParameters) snd.setParameters(pr).catch(function () {});
                 }
               } catch (e2) {}
             });
@@ -310,12 +324,41 @@
     }
     setInterval(applyJitter, 5000);
     setTimeout(applyJitter, 2000);
-    console.log('%c[H4YZ1N FIX PL/JIT]', 'color:#00ff88;font-weight:bold', 'BTR travado em 5 Mb/s | jitterBuffer 120ms | RHI recomendado: D3D11 (WebCodecs)');
-    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS, applyJitter: applyJitter };
+    console.log('%c[H4YZ1N FIX PL/JIT]', 'color:#00ff88;font-weight:bold', (btrLocked() ? 'BTR travado em 5 Mb/s (fallback)' : 'BTR DESTRAVADO (livre)') + ' | jitterBuffer 120ms | RHI recomendado: D3D11 (WebCodecs)');
+    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS, applyJitter: applyJitter, isLocked: btrLocked, isUnlocked: function () { return !btrLocked(); } };
   } catch(e){ console.error('[H4YZ1N FIX PL]', e); }
 })();
-// ==================== FIM FIX PL / BTR 5 / JIT 1 ====================
-// ==================== H4YZ1N BAIXO LAG v9.3.0 ====================
+// ==================== FIM FIX PL / JIT 1 + BTR DESTRAVADO v9.4 ====================
+// ==================== H4YZ1N BTR DESTRAVADO v9.4.0 ====================
+// Toggle do BTR, salvo em localStorage. Ligado (padrao) = BTR livre, sem
+// trava de 5 Mb. Desligado = volta a travar em 5 Mb (fallback da v9.3).
+// A trava so vale para novas negociacoes SDP; o stream atual precisa
+// renegociar (trocar de jogo / reentrar) para o teto mudar de verdade.
+(function H4YZ1N_BTR() {
+  'use strict';
+  var KEY = 'h4yz1n_btr_unlocked';
+  function read() { try { var v = localStorage.getItem(KEY); if (v === null) return true; return v === '1' || v === 'true'; } catch (e) { return true; } }
+  function save(on) { try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {} }
+  function syncUI(on) {
+    try { var sw = document.getElementById('sw-bitrate'); if (sw) { if (on) sw.classList.add('on'); else sw.classList.remove('on'); } } catch (e) {}
+    try { var st = document.getElementById('bx-btr-status'); if (st) st.textContent = on ? 'BTR destravado (livre) — sem teto de 5 Mb.' : 'BTR travado em 5 Mb (fallback).'; } catch (e) {}
+  }
+  window.H4YZ1N_BTR = {
+    unlocked: read(),
+    isUnlocked: function () { return !!window.H4YZ1N_BTR.unlocked; },
+    isLocked: function () { return !window.H4YZ1N_BTR.unlocked; },
+    syncUI: syncUI,
+    set: function (on) {
+      on = !!on;
+      window.H4YZ1N_BTR.unlocked = on; save(on); syncUI(on);
+      try { if (window.H4YZ1N_FIX_PL && window.H4YZ1N_FIX_PL.applyJitter) window.H4YZ1N_FIX_PL.applyJitter(); } catch (e) {}
+      return on;
+    }
+  };
+  window.H4YZ1N_BTR_SET = function (on) { return window.H4YZ1N_BTR.set(on); };
+})();
+// ==================== FIM H4YZ1N BTR DESTRAVADO v9.4.0 ====================
+// ==================== H4YZ1N BAIXO LAG v9.4.0 ====================
 // Foto do usuario: PING 5 | FPS 30 | BTR 0.5 Mbps | DT 5.7ms | PL 5226 (7.1%)
 // Causa encontrada: o patch de bitrate do painel (BXDual §4) injetava
 // b=AS:30000 (30 Mbps) POR CIMA do fix PL5 (b=AS:5000). O servidor tentava
@@ -323,8 +366,10 @@
 // derrubava o BTR p/ 0.5 Mbps. Alem disso Veyra (WebGL por frame), DLSS5
 // (filtro CSS por frame), XPAD + CONTROLE (2 patches em getGamepads, com
 // suavizacao que atrasa o eixo) rodavam juntos por padrao.
-// BAIXO LAG ligado = tudo pesado OFF e BTR travado em 5 Mb. Desligar o
-// BAIXO LAG nao liga nada sozinho: cada recurso volta so pelo seu toggle.
+// v9.4: BAIXO LAG ligado = tudo pesado OFF. O BTR NAO e mais travado pelo
+// BAIXO LAG: com o BTR destravado (padrao), o bitrate fica livre mesmo com
+// BAIXO LAG ON. Desligar o BAIXO LAG nao liga nada sozinho: cada recurso
+// volta so pelo seu toggle.
 // Ligar Veyra / DLSS5 / XPAD / CONTROLE na mao desliga o BAIXO LAG.
 (function H4YZ1NLowLag() {
   'use strict';
@@ -333,7 +378,7 @@
   function save(on) { try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {} }
   function syncUI(on) {
     try { var sw = document.getElementById('bx-lowlag-switch'); if (sw) { if (on) sw.classList.add('on'); else sw.classList.remove('on'); } } catch (e) {}
-    try { var st = document.getElementById('bx-lowlag-status'); if (st) st.textContent = on ? 'ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR travado em 5 Mb.' : 'OFF — recursos pesados podem ser ligados um por um nos seus toggles.'; } catch (e) {}
+    try { var st = document.getElementById('bx-lowlag-status'); if (st) st.textContent = on ? 'ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR destravado (livre).' : 'OFF — recursos pesados podem ser ligados um por um nos seus toggles.'; } catch (e) {}
   }
   window.H4YZ1N_LOWLAG = {
     enabled: read(),
@@ -358,7 +403,7 @@
   };
   window.H4YZ1N_LOWLAG_SET = function (on) { return window.H4YZ1N_LOWLAG.set(on); };
 })();
-// ==================== FIM H4YZ1N BAIXO LAG v9.3.0 ====================
+// ==================== FIM H4YZ1N BAIXO LAG v9.4.0 ====================
 
 
 
@@ -998,9 +1043,14 @@ main();
         try {
           if (bitrateEnabled && desc && typeof desc.sdp === 'string' && desc.sdp.indexOf('m=video') !== -1) {
             var sdp = desc.sdp;
-            // v9.3: remove teto antigo e injeta b=AS:5000 — 30 Mb estourava o buffer, PL 7.1%, BTR caia p/ 0.5
+            // v9.4: remove qualquer teto antigo. So injeta b=AS:5000 quando a
+            // trava esta ligada (fallback, BTR destravado DESLIGADO). Destravado,
+            // deixa o SDP sem teto: o servidor negocia o BTR livre.
             sdp = sdp.replace(/b=AS:\d+\r?\n/g, '');
-            sdp = sdp.replace(/(m=video[^\r\n]*\r?\n)/, '$1b=AS:5000\r\n'); // v9.3: teto SEMPRE 5 Mb (fix PL5)
+            sdp = sdp.replace(/b=TIAS:\d+\r?\n/g, '');
+            var _locked = false;
+            try { _locked = !!(window.H4YZ1N_BTR && window.H4YZ1N_BTR.isLocked()); } catch (e) {}
+            if (_locked) sdp = sdp.replace(/(m=video[^\r\n]*\r?\n)/, '$1b=AS:5000\r\n'); // trava de 5 Mb (fallback)
             desc = new RTCSessionDescription({ type: desc.type, sdp: sdp });
           }
         } catch (e) {}
@@ -1090,22 +1140,31 @@ main();
   }
 
   // ---------- 8. FIXES POR MODO (switches agora fazem algo de verdade) ----------
+  // v9.4: pref video.maxBitrate e em bps (padrao 5120000, max 15360000 = ilimitado).
+  // Destravado = 15360000 (ilimitado, o core nao injeta teto no SDP).
+  // Travado (fallback) = 5000000 bps (~5 Mb).
+  function btrPrefValue() {
+    try { if (window.H4YZ1N_BTR && window.H4YZ1N_BTR.isLocked()) return 5000000; } catch (e) {}
+    return 15360000;
+  }
   function applyRemoteFix(on) {
     // Remote Play: o console é o servidor — o gargalo é queda de resolução/bitrate
     setBxStreamPref('video.preventResolutionDrops', !!on);
-    setBxStreamPref('video.maxBitrate', 5000); // v9.3: BTR sempre 5 Mb (fix PL5)
-    bitrateEnabled = on || bitrateEnabled; // bitrate global manda no SDP (ver §4)
+    setBxStreamPref('video.maxBitrate', btrPrefValue()); // v9.4: ilimitado se destravado, 5 Mb se travado
+    bitrateEnabled = true; // o patch SDP fica ativo para tirar/por o teto conforme o toggle
     if (on) patchSdpBitrate();
   }
   function applyXcloudFix(on) {
     // xCloud: força codec/qualidade mais estável e impede queda de resolução
     setBxStreamPref('video.preventResolutionDrops', !!on);
-    setBxStreamPref('video.maxBitrate', 5000); // v9.3: BTR sempre 5 Mb (fix PL5)
+    setBxStreamPref('video.maxBitrate', btrPrefValue()); // v9.4: ilimitado se destravado, 5 Mb se travado
     if (on) patchSdpBitrate();
   }
   function applyBitrateBoost(on) {
-    bitrateEnabled = !!on;
-    setBxStreamPref('video.maxBitrate', 5000); // v9.3: BTR sempre 5 Mb (fix PL5)
+    // v9.4: o switch "BTR destravado" — on = destravado (livre), off = travado em 5 Mb.
+    bitrateEnabled = true;
+    try { if (window.H4YZ1N_BTR_SET) window.H4YZ1N_BTR_SET(!!on); } catch (e) {}
+    setBxStreamPref('video.maxBitrate', btrPrefValue());
     if (on) patchSdpBitrate();
   }
 
@@ -1617,7 +1676,7 @@ main();
     var panel = document.createElement('div');
     panel.id = 'bx-unified-panel';
     panel.innerHTML =
-      '<div id="bx-unified-header"><span>🚀 H4YZ1N-Better Cloud v9.3 BAIXO LAG</span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
+      '<div id="bx-unified-header"><span>🚀 H4YZ1N-Better Cloud v9.4 BTR DESTRAVADO</span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
       '<div id="bx-tabs">' +
         '<div class="bx-tab active" data-tab="geral">GERAL</div>' +
         '<div class="bx-tab" data-tab="lowlag">BAIXO LAG ⚡</div>' +
@@ -1632,7 +1691,8 @@ main();
         '<div class="bx-control"><label>Remote Play Fix</label><div class="bx-switch on" id="sw-remote"></div></div>' +
         '<div class="bx-control"><label>H4YZ1N-Better Cloud Optimizer</label><div class="bx-switch on" id="sw-xcloud"></div></div>' +
         '<div class="bx-section-title">VIDEO BASE</div>' +
-        '<div class="bx-control"><label>Bitrate 5 Mb (fix PL5)</label><div class="bx-switch on" id="sw-bitrate"></div></div>' +
+        '<div class="bx-control"><label>BTR destravado</label><div class="bx-switch on" id="sw-bitrate"></div></div>' +
+        '<div id="bx-btr-status" style="font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;">BTR destravado (livre) — sem teto de 5 Mb. Se o PL voltar a subir, desligue aqui para travar de novo em 5 Mb.</div>' +
         '<div class="bx-control"><label>Sharpness Global</label><input type="range" id="sharp-global" min="0" max="1" step="0.1" value="' + globalSharp + '"></div>' +
         '<button id="btn-apply-both" style="width:100%; padding:10px; background:#00ff88; color:#000; border:none; border-radius:10px; font-weight:800; margin-top:8px; cursor:pointer;">APLICAR EM REMOTE + NUVEM</button>' +
         '<div style="font-size:10px; color:#666; padding:6px;">Aplica DLSS + RHI + Bitrate no stream atual — seja &lt;video&gt; (nuvem) ou &lt;canvas&gt; (Remote).</div>' +
@@ -1641,9 +1701,9 @@ main();
       '<div id="bx-content-lowlag" class="bx-tab-content">' +
         '<div class="bx-section-title">⚡ BAIXO LAG — ZERO INPUT LAG</div>' +
         '<div class="bx-control"><label>Baixo Lag (ligado por padrão)</label><div class="bx-switch on" id="bx-lowlag-switch"></div></div>' +
-        '<div id="bx-lowlag-status" style="font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;">ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR travado em 5 Mb.</div>' +
-        '<div style="font-size:10px;color:#aaa;padding:8px;background:#111;border:1px solid #222;border-radius:10px;line-height:1.5;">Por que lagava: o painel subia o bitrate p/ 30 Mbps por cima do fix de 5 Mb, o servidor perdia pacotes (PL 7.1%) e derrubava o BTR p/ 0.5 Mbps. Veyra copiava o vídeo por frame em WebGL e DLSS5 / XPAD / CONTROLE rodavam juntos.<br><br>Com BAIXO LAG ON, o controle físico passa direto, sem curva nem suavização. Desligue o BAIXO LAG e ligue Veyra / DLSS5 / XPAD / CONTROLE um por um, se quiser — ligar qualquer um deles desliga o BAIXO LAG sozinho.</div>' +
-        '<button id="btn-lowlag-test" style="width:100%; padding:10px; background:#00ff88; color:#000; border:none; border-radius:10px; font-weight:800; margin-top:8px; cursor:pointer;">📶 TESTAR BTR AGORA (reaplica 5 Mb + jitter 120ms)</button>' +
+        '<div id="bx-lowlag-status" style="font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;">ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR destravado (livre).</div>' +
+        '<div style="font-size:10px;color:#aaa;padding:8px;background:#111;border:1px solid #222;border-radius:10px;line-height:1.5;">Por que lagava: o painel subia o bitrate p/ 30 Mbps por cima do fix de 5 Mb, o servidor perdia pacotes (PL 7.1%) e derrubava o BTR p/ 0.5 Mbps. Veyra copiava o vídeo por frame em WebGL e DLSS5 / XPAD / CONTROLE rodavam juntos.<br><br>Na v9.4 o BTR foi destravado: sem a trava de 5 Mb, o servidor negocia o bitrate livre. Se o PL voltar a subir, desligue o BTR destravado na aba GERAL para travar de novo em 5 Mb.<br><br>Com BAIXO LAG ON, o controle físico passa direto, sem curva nem suavização. Desligue o BAIXO LAG e ligue Veyra / DLSS5 / XPAD / CONTROLE um por um, se quiser — ligar qualquer um deles desliga o BAIXO LAG sozinho.</div>' +
+        '<button id="btn-lowlag-test" style="width:100%; padding:10px; background:#00ff88; color:#000; border:none; border-radius:10px; font-weight:800; margin-top:8px; cursor:pointer;">📶 TESTAR BTR AGORA (reaplica jitter 120ms)</button>' +
       '</div>' +
       '<div id="bx-content-dlss" class="bx-tab-content">' +
         '<div class="bx-section-title">DLSS 5 - SUPER RESOLUTION</div>' +
@@ -1742,7 +1802,7 @@ main();
         swLow.classList.toggle('on');
         var on = swLow.classList.contains('on');
         if (window.H4YZ1N_LOWLAG_SET) window.H4YZ1N_LOWLAG_SET(on);
-        if (lowStatus) lowStatus.textContent = on ? 'ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR travado em 5 Mb.' : 'OFF — recursos pesados podem ser ligados um por um nos seus toggles.';
+        if (lowStatus) lowStatus.textContent = on ? 'ON — Veyra, DLSS5, RHI, XPAD e CONTROLE desligados. BTR destravado (livre).' : 'OFF — recursos pesados podem ser ligados um por um nos seus toggles.';
         statusEl.textContent = 'BAIXO LAG ' + (on ? 'LIGADO' : 'DESLIGADO') + ' — ' + getModeLabel(getBxMode());
       };
     }
@@ -1750,8 +1810,12 @@ main();
     if (btnLowTest) btnLowTest.onclick = function () {
       try { if (window.H4YZ1N_FIX_PL && window.H4YZ1N_FIX_PL.applyJitter) window.H4YZ1N_FIX_PL.applyJitter(); } catch (e) {}
       try { patchSdpBitrate(); } catch (e) {}
-      statusEl.textContent = 'BTR travado em 5 Mb | jitter 120ms — olha o overlay do jogo: BTR deve subir p/ perto de 5 Mbps e PL deve cair.';
+      // v9.4: o teste so reaplica o jitter de 120ms. A trava de 5 Mb so volta
+      // se o "BTR destravado" estiver desligado, e vale p/ a proxima negociacao.
+      statusEl.textContent = 'BTR destravado (livre) | jitter 120ms — olha o overlay do jogo: o BTR agora negocia livre, sem teto de 5 Mbps. Se o PL subir, desligue o BTR destravado na aba GERAL.';
     };
+    // v9.4: sincroniza o toggle "BTR destravado" com o valor salvo.
+    try { if (window.H4YZ1N_BTR) window.H4YZ1N_BTR.syncUI(); } catch (e) {}
 
     // Sharpness global (antes não tinha handler nenhum)
     var sharpGlobal = panel.querySelector('#sharp-global');
@@ -1800,7 +1864,7 @@ main();
     // Aplicar TUDO nos 2 modos
     panel.querySelector('#btn-apply-both').onclick = function () {
       applyBitrateBoost(true); applyRHI(); applyDLSS5();
-      statusEl.textContent = 'Aplicado em ' + getModeLabel(getBxMode()) + ' — DLSS + RHI + Bitrate';
+      statusEl.textContent = 'Aplicado em ' + getModeLabel(getBxMode()) + ' — DLSS + RHI + BTR destravado';
     };
 
     // GTA
