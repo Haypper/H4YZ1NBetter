@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         H4YZ1N-Better Cloud UNIFIED - Force Old Site + DLSS5 + RHI + GTA
 // @namespace    https://www.instagram.com/xzfelipezs
-// @version      9.1.0-h4yz1n-unico-fix-controle-teclado
-// @description  H4YZ1N-Better Cloud UNICO v9.1 — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR travado 5Mb + jitterBuffer 120ms) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
+// @version      9.2.0-h4yz1n-keeper
+// @description  H4YZ1N-Better Cloud UNICO v9.2 — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR travado 5Mb + jitterBuffer 120ms) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
 // @author       H4YZ1N — Felipe S. D. Santos (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
@@ -34,6 +34,165 @@
 // ============================================================
 
 "use strict";
+
+// ==================== H4YZ1N KEEPER v1.0 — INTEGRADO (sem painel proprio) ====================
+// Origem: H4YZ1N-Edge-Background-Keeper.user.js v1.0 (Edge do Xbox One S).
+// O painel flutuante original do Keeper NAO e criado aqui. O controle fica
+// numa aba KEEPER dentro do painel do Better Cloud (#bx-unified-panel).
+// Padrao: OFF. So age quando h4yz1n_keeper_enabled = '1'.
+// Os listeners abaixo sao instalados uma vez e checam a flag dentro do handler:
+// quando OFF eles nao fazem nada, entao nao bloqueiam os handlers do Better
+// Cloud / xCloud. Quando ON, bloqueiam visibilitychange/pagehide/beforeunload
+// como o Keeper original fazia.
+// ==================== FIM KEEPER — BOOTSTRAP ====================
+(function H4YZ1NKeeperBootstrap() {
+  'use strict';
+  if (window.__H4YZ1N_KEEPER_BOOTSTRAPPED__) return;
+  window.__H4YZ1N_KEEPER_BOOTSTRAPPED__ = true;
+  var KEY = 'h4yz1n_keeper_enabled';
+  var enabled = false;
+  var spoofed = false;
+  var audioCtx = null, wakeLock = null;
+  var saveTimer = null, heartbeatTimer = null;
+
+  function readStored() {
+    try {
+      var v = localStorage.getItem(KEY);
+      return v === '1' || v === 'true';
+    } catch (e) { return false; }
+  }
+  function saveStored(on) {
+    try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
+  }
+  function applySpoof() {
+    if (spoofed) return;
+    try {
+      Object.defineProperty(document, 'hidden', { get: function () { return false; }, configurable: true });
+      Object.defineProperty(document, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
+      spoofed = true;
+    } catch (e) {}
+  }
+  function removeSpoof() {
+    if (!spoofed) return;
+    try { delete document.hidden; delete document.visibilityState; spoofed = false; } catch (e) {}
+  }
+  function updateStatus() {
+    try {
+      var st = document.getElementById('bx-keeper-status');
+      if (st) st.textContent = enabled ? 'ON — tentando manter a aba viva (Wake Lock + audio silencioso)' : 'OFF — Keeper desligado';
+      var btn = document.getElementById('bx-keeper-btn');
+      if (btn) btn.textContent = enabled ? 'DESATIVAR KEEPER' : 'ATIVAR KEEPER';
+      var swEl = document.getElementById('bx-keeper-switch');
+      if (swEl) { if (enabled) swEl.classList.add('on'); else swEl.classList.remove('on'); }
+    } catch (e) {}
+  }
+  function pedirWakeLock() {
+    try {
+      if ('wakeLock' in navigator) {
+        navigator.wakeLock.request('screen').then(function (wl) {
+          wakeLock = wl;
+          try { wakeLock.addEventListener('release', function () { wakeLock = null; }); } catch (e) {}
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+  function iniciarAudioSilencioso() {
+    try {
+      if (audioCtx) { if (audioCtx.resume) audioCtx.resume().catch(function () {}); return; }
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var osc = audioCtx.createOscillator();
+      var gain = audioCtx.createGain();
+      gain.gain.value = 0.0001; // inaudivel, so pra segurar sessao de midia
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      if (audioCtx.resume) audioCtx.resume().catch(function () {});
+    } catch (e) {}
+  }
+  function saveState() {
+    try {
+      localStorage.setItem('h4yz1n_last_alive', String(Date.now()));
+      localStorage.setItem('h4yz1n_last_url', location.href);
+      localStorage.setItem('h4yz1n_scroll', String(window.scrollY || 0));
+    } catch (e) {}
+  }
+  function start() {
+    if (enabled) { updateStatus(); return; }
+    enabled = true;
+    window.__H4YZ1N_KEEPER_ENABLED = true;
+    saveStored(true);
+    applySpoof();
+    try { saveState(); } catch (e) {}
+    if (saveTimer) clearInterval(saveTimer);
+    saveTimer = setInterval(saveState, 2000);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(function () { try { document.title = document.title; } catch (e) {} }, 1000);
+    pedirWakeLock();
+    iniciarAudioSilencioso();
+    updateStatus();
+    try { console.log('%c[H4YZ1N KEEPER]', 'color:#00ff88;font-weight:bold', 'ON — aba viva'); } catch (e) {}
+  }
+  function stop() {
+    if (!enabled) { updateStatus(); return; }
+    enabled = false;
+    window.__H4YZ1N_KEEPER_ENABLED = false;
+    saveStored(false);
+    if (saveTimer) { clearInterval(saveTimer); saveTimer = null; }
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    try { if (wakeLock) { var wl = wakeLock; wakeLock = null; wl.release().catch(function () {}); } } catch (e) {}
+    try { if (audioCtx && audioCtx.suspend) audioCtx.suspend().catch(function () {}); } catch (e) {}
+    removeSpoof();
+    updateStatus();
+    try { console.log('%c[H4YZ1N KEEPER]', 'color:#00ff88;font-weight:bold', 'OFF'); } catch (e) {}
+  }
+  function setEnabled(on) { if (on) start(); else stop(); }
+
+  // --- Listeners do Keeper, com flag: OFF = nao fazem nada (nao tocam no Better Cloud) ---
+  function onVisibilityKeeper(e) {
+    if (!enabled) return;
+    try { e.stopImmediatePropagation(); } catch (err) {}
+  }
+  function onPageHideKeeper(e) {
+    if (!enabled) return;
+    try { e.preventDefault(); } catch (err) {}
+  }
+  function onBeforeUnloadKeeper(e) {
+    if (!enabled) return;
+    try { e.preventDefault(); e.returnValue = ''; } catch (err) {}
+    return '';
+  }
+  function onLoadRestore() {
+    if (!enabled) return;
+    try {
+      var y = parseInt(localStorage.getItem('h4yz1n_scroll') || '0', 10);
+      if (y > 0) window.scrollTo(0, y);
+    } catch (e) {}
+  }
+  function onVisibilityWakeLock() {
+    if (!enabled) return;
+    pedirWakeLock();
+  }
+  try {
+    window.addEventListener('visibilitychange', onVisibilityKeeper, true);
+    document.addEventListener('visibilitychange', onVisibilityKeeper, true);
+    window.addEventListener('pagehide', onPageHideKeeper, true);
+    window.addEventListener('beforeunload', onBeforeUnloadKeeper);
+    window.addEventListener('load', onLoadRestore);
+    document.addEventListener('visibilitychange', onVisibilityWakeLock);
+  } catch (e) {}
+
+  window.__H4YZ1N_KEEPER_ENABLED = false;
+  window.H4YZ1N_KEEPER = {
+    isEnabled: function () { return enabled; },
+    setEnabled: setEnabled,
+    start: start,
+    stop: stop,
+    updateStatus: updateStatus
+  };
+  // Se ja estava ligado numa sessao anterior, liga de novo o quanto antes (document-start).
+  if (readStored()) start();
+})();
+// ==================== FIM H4YZ1N KEEPER v1.0 — BOOTSTRAP ====================
 
 // ==================== FORÇA OPT-OUT OFICIAL (migration/clear) ====================
 (function forceMigrationClear() {
@@ -2673,3 +2832,98 @@ main();
   document.addEventListener('click', function(){ setTimeout(boot, 300); });
 })();
 // ==================== FIM H4YZ1N CONTROLE ====================
+
+// ==================== H4YZ1N KEEPER — ABA NO PAINEL DO BETTER CLOUD ====================
+// Segue o mesmo padrao das abas VEYRA e CONTROLE: injeta uma aba KEEPER em
+// #bx-unified-panel, com o mesmo switch (.bx-switch), dentro dos limites do
+// painel. NAO cria painel flutuante proprio (nada de #h4yz1n-keeper).
+// Funciona com controle e teclado: o switch tem tabindex e responde a
+// Enter / Espaco, e o botao ATIVAR / DESATIVAR e um <button> de verdade.
+(function H4YZ1NKeeperPanel() {
+  'use strict';
+  function el(tag, cls, html) { var d = document.createElement(tag); if (cls) d.className = cls; if (html !== undefined) d.innerHTML = html; return d; }
+  function row(label, control) {
+    var r = el('div', 'bx-control');
+    r.appendChild(el('label', '', label)); r.appendChild(control); return r;
+  }
+  function sw(on, onclick) {
+    var d = el('div', 'bx-switch' + (on ? ' on' : ''));
+    d.id = 'bx-keeper-switch';
+    d.setAttribute('tabindex', '0');
+    d.setAttribute('role', 'switch');
+    d.setAttribute('aria-checked', on ? 'true' : 'false');
+    d.setAttribute('aria-label', 'Keeper — manter aba viva');
+    function toggle() {
+      var isOn = !d.classList.contains('on');
+      d.classList.toggle('on', isOn);
+      d.setAttribute('aria-checked', isOn ? 'true' : 'false');
+      onclick(isOn);
+    }
+    d.onclick = toggle;
+    d.onkeydown = function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    };
+    return d;
+  }
+  function isOn() {
+    try { return !!(window.H4YZ1N_KEEPER && window.H4YZ1N_KEEPER.isEnabled()); } catch (e) { return false; }
+  }
+  function injectTab() {
+    var panel = document.getElementById('bx-unified-panel');
+    if (!panel || document.getElementById('bx-content-keeper')) return false;
+    var tabs = panel.querySelector('#bx-tabs');
+    if (!tabs) return false;
+    var tab = el('div', 'bx-tab', 'KEEPER ⏰');
+    tab.dataset.tab = 'keeper';
+    tab.onclick = function () {
+      panel.querySelectorAll('.bx-tab').forEach(function (t) { t.classList.remove('active'); });
+      panel.querySelectorAll('.bx-tab-content').forEach(function (c) { c.classList.remove('active'); });
+      tab.classList.add('active');
+      var c = panel.querySelector('#bx-content-keeper');
+      if (c) c.classList.add('active');
+    };
+    tabs.appendChild(tab);
+
+    var content = el('div', 'bx-tab-content');
+    content.id = 'bx-content-keeper';
+    var sec = function (t) { var d = el('div', 'bx-section-title', t); content.appendChild(d); };
+    sec('⏰ KEEPER — MANTER ABA VIVA');
+    var note = el('div', '', '<b>H4YZ1N Keeper v1.0</b> — para o Edge do Xbox One S nao suspender a aba no meio do jogo. Desligado por padrao. Quando ligado: mantem a aba como visivel, salva o estado a cada 2 segundos e restaura a rolagem na volta, com Wake Lock e audio silencioso.');
+    note.style.cssText = 'font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;';
+    content.appendChild(note);
+
+    var status = el('div', '', isOn() ? 'ON — tentando manter a aba viva (Wake Lock + audio silencioso)' : 'OFF — Keeper desligado');
+    status.id = 'bx-keeper-status';
+    status.style.cssText = 'font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;';
+    content.appendChild(status);
+
+    content.appendChild(row('Keeper — Manter aba viva', sw(isOn(), function (on) {
+      try { if (window.H4YZ1N_KEEPER) window.H4YZ1N_KEEPER.setEnabled(on); } catch (e) {}
+    })));
+
+    var btn = el('button', '', isOn() ? 'DESATIVAR KEEPER' : 'ATIVAR KEEPER');
+    btn.id = 'bx-keeper-btn';
+    btn.style.cssText = 'width:100%;padding:10px;background:#00ff88;color:#000;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;';
+    btn.onclick = function () {
+      var next = !isOn();
+      try { if (window.H4YZ1N_KEEPER) window.H4YZ1N_KEEPER.setEnabled(next); } catch (e) {}
+      try { if (window.H4YZ1N_KEEPER) window.H4YZ1N_KEEPER.updateStatus(); } catch (e2) {}
+    };
+    content.appendChild(btn);
+
+    var info = el('div', '', 'O que faz quando ligado:<br>• Aba sempre como visivel (document.hidden = false)<br>• Bloqueia a pausa por visibilitychange / pagehide / beforeunload<br>• Salva estado a cada 2s (ultima vez viva, URL e rolagem) e restaura a rolagem<br>• Wake Lock + audio silencioso + heartbeat de 1s<br>Quando desligado, os intervalos param, o Wake Lock e liberado e os eventos voltam ao normal.');
+    info.style.cssText = 'font-size:10px;color:#ccc;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-top:8px;line-height:1.5;';
+    content.appendChild(info);
+
+    var st = panel.querySelector('#bx-status');
+    if (st) panel.insertBefore(content, st); else panel.appendChild(content);
+    return true;
+  }
+  function boot() {
+    if (document.getElementById('bx-unified-panel')) injectTab();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  setInterval(boot, 2000);
+  document.addEventListener('click', function () { setTimeout(boot, 300); });
+})();
+// ==================== FIM H4YZ1N KEEPER — ABA NO PAINEL ====================
