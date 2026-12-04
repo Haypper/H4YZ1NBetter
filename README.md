@@ -21,7 +21,7 @@ Feito por **H4YZ1N — Felipe S. D. Santos**
 - Modo controle com IA, modo VR, filtros de cor
 - GameSir Tarantula Pro via OTG no iPhone, controle de Xbox original
 - Fix 0x87e10022, Safari Direct, XB-DIRECT/Oberon OFF por padrão
-- BTR travado em 5 Mb + jitterBuffer de 120 ms (FIX PL5/JIT1)
+- BTR destravado por padrão, com toggle para travar em 5 Mb + jitterBuffer de 120 ms (FIX PL5/JIT1)
 
 ## ⚡ v9.4.0 — BTR destravado
 
