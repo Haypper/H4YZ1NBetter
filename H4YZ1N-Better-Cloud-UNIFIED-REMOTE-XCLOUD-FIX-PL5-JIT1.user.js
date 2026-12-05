@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         H4YZ1N-Better Cloud UNIFIED - Force Old Site + DLSS5 + RHI + GTA
 // @namespace    https://www.instagram.com/xzfelipezs
-// @version      9.4.0-h4yz1n-btr-unlock
-// @description  H4YZ1N-Better Cloud UNICO v9.4 — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
+// @version      9.5.0-h4yz1n-strokes
+// @description  H4YZ1N-Better Cloud UNICO v9.5 — KeyStrokes + ControlStrokes estilo Minecraft (teclado e controle na tela, com toggle) — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
 // @author       H4YZ1N — Felipe S. D. Santos (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
@@ -1676,7 +1676,7 @@ main();
     var panel = document.createElement('div');
     panel.id = 'bx-unified-panel';
     panel.innerHTML =
-      '<div id="bx-unified-header"><span>🚀 H4YZ1N-Better Cloud v9.4 BTR DESTRAVADO</span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
+      '<div id="bx-unified-header"><span>🚀 H4YZ1N-Better Cloud v9.5 STROKES</span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
       '<div id="bx-tabs">' +
         '<div class="bx-tab active" data-tab="geral">GERAL</div>' +
         '<div class="bx-tab" data-tab="lowlag">BAIXO LAG ⚡</div>' +
@@ -3121,3 +3121,338 @@ main();
   document.addEventListener('click', function () { setTimeout(boot, 300); });
 })();
 // ==================== FIM H4YZ1N KEEPER — ABA NO PAINEL ====================
+
+// ==================== H4YZ1N STROKES — KEYSTROKES + CONTROLSTROKES v9.5 ====================
+// Estilo Minecraft: teclas WASD / Espaco / Shift e cliques LMB / RMB acendem na
+// tela quando pressionados, e botoes do controle Xbox (A B X Y, LB RB, LT RT,
+// D-pad, Start / Back, sticks) acendem via Gamepad API.
+// Segue o mesmo padrao da aba KEEPER: injeta uma aba STROKES em
+// #bx-unified-panel, com os mesmos switches (.bx-switch), dentro dos limites
+// do painel. Padrao: OFF nos dois, para nao voltar o input lag da v9.3.
+// Quando o XPAD mapeia teclado para gamepad, o ControlStrokes acende o botao
+// correspondente tambem, porque ele le o mesmo navigator.getGamepads() ja
+// com o patch do XPAD / CONTROLE. Overlay com pointer-events none, nao
+// bloqueia o jogo. Funciona com controle e teclado.
+(function H4YZ1NStrokes() {
+  'use strict';
+  var KEY_ON = 'h4yz1n_keystrokes_enabled';
+  var CTRL_ON = 'h4yz1n_controlstrokes_enabled';
+  var SIZE_K = 'h4yz1n_strokes_size';
+  var OP_K = 'h4yz1n_strokes_opacity';
+  var POS_K = 'h4yz1n_strokes_pos';
+  var XY_K = 'h4yz1n_strokes_xy';
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  var keyOn = lsGet(KEY_ON, '0') === '1';
+  var ctrlOn = lsGet(CTRL_ON, '0') === '1';
+  var sizeVal = lsGet(SIZE_K, '1');
+  if (['0.8', '1', '1.25'].indexOf(sizeVal) === -1) sizeVal = '1';
+  var opacityVal = parseFloat(lsGet(OP_K, '0.85')) || 0.85;
+  var posVal = lsGet(POS_K, 'bl');
+  if (['bl', 'br', 'tl'].indexOf(posVal) === -1) posVal = 'bl';
+
+  var keysDown = {};
+  var mouseDown = { LMB: false, RMB: false, MMB: false };
+  var clicks = [];
+  var cpsEl = null;
+  var ctrlLoopRunning = false;
+  var lastCtrlState = '';
+
+  function isTypingTarget(t) {
+    try {
+      if (!t) return false;
+      var tag = (t.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (t.isContentEditable) return true;
+      if (t.closest && t.closest('#bx-unified-panel, #bx-toggle-btn, #bx-xpad-touch, input, textarea, select')) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function buildCSS() {
+    if (document.getElementById('h4yz1n-strokes-style')) return;
+    var s = document.createElement('style');
+    s.id = 'h4yz1n-strokes-style';
+    s.textContent = [
+      '#h4yz1n-strokes { position:fixed; z-index:9999997; display:none; flex-direction:column; gap:8px; pointer-events:none; font-family:Inter,Segoe UI,sans-serif; color:#eee; }',
+      '#h4yz1n-strokes .h4-stk-head { pointer-events:auto; cursor:move; font-size:10px; font-weight:800; color:#00ff88; background:rgba(12,12,12,0.85); border:1px solid #222; border-radius:8px; padding:4px 8px; text-align:center; touch-action:none; }',
+      '#h4yz1n-strokes .h4-stk-box { background:rgba(12,12,12,0.82); border:1px solid #2a2a2a; border-radius:12px; padding:8px; }',
+      '#h4yz1n-strokes .h4-stk-title { font-size:10px; font-weight:800; color:#00ccff; margin-bottom:6px; letter-spacing:0.5px; }',
+      '#h4yz1n-strokes .h4-stk-row { display:flex; gap:4px; justify-content:center; margin-bottom:4px; }',
+      '#h4yz1n-strokes .h4-stk-key { min-width:26px; height:26px; padding:0 6px; display:inline-flex; align-items:center; justify-content:center; background:#1e1e1e; border:1px solid #333; border-bottom:3px solid #000; border-radius:6px; font-size:11px; font-weight:800; color:#aaa; }',
+      '#h4yz1n-strokes .h4-stk-key.on { background:#00ff88; border-color:#00ff88; color:#000; }',
+      '#h4yz1n-strokes .h4-stk-wide { min-width:76px; }',
+      '#h4yz1n-strokes .h4-stk-cps { font-size:10px; color:#aaa; align-self:center; padding-left:4px; }',
+      '#h4yz1n-strokes .h4-stk-cps b { color:#00ff88; }',
+      '#h4yz1n-strokes .h4-stk-diamond { display:grid; grid-template-columns:repeat(3,26px); grid-template-rows:repeat(3,26px); gap:4px; justify-content:center; margin:2px 0 6px; }',
+      '#h4yz1n-strokes .h4-stk-diamond .h4-stk-key { min-width:26px; height:26px; }',
+      '#h4yz1n-strokes .h4-stk-bar { display:block; width:26px; height:4px; background:#222; border-radius:2px; margin-top:2px; overflow:hidden; }',
+      '#h4yz1n-strokes .h4-stk-bar i { display:block; height:100%; width:0%; background:#00ff88; }',
+      '#h4yz1n-strokes .h4-stk-stick { width:34px; height:34px; background:#1e1e1e; border:1px solid #333; border-radius:50%; position:relative; display:inline-block; }',
+      '#h4yz1n-strokes .h4-stk-dot { width:12px; height:12px; background:#00ccff; border-radius:50%; position:absolute; left:11px; top:11px; }',
+      '#h4yz1n-strokes .h4-stk-status { font-size:10px; color:#888; text-align:center; }'
+    ].join('\n');
+    document.documentElement.appendChild(s);
+  }
+
+  function buildOverlay() {
+    buildCSS();
+    if (document.getElementById('h4yz1n-strokes')) return;
+    if (!document.body) return;
+    var c = document.createElement('div');
+    c.id = 'h4yz1n-strokes';
+    c.innerHTML =
+      '<div class="h4-stk-head">⌨️ STROKES — arraste aqui p/ mover</div>' +
+      '<div class="h4-stk-box" id="h4-stk-keys">' +
+        '<div class="h4-stk-title">⌨️ KEYSTROKES</div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-key="KeyW">W</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-key="KeyA">A</span><span class="h4-stk-key" data-key="KeyS">S</span><span class="h4-stk-key" data-key="KeyD">D</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key h4-stk-wide" data-key="Space">ESPAÇO</span><span class="h4-stk-key h4-stk-wide" data-key="Shift">SHIFT</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-key="LMB">LMB</span><span class="h4-stk-key" data-key="RMB">RMB</span><span class="h4-stk-cps">CPS <b id="h4-stk-cps">0</b></span></div>' +
+      '</div>' +
+      '<div class="h4-stk-box" id="h4-stk-ctrl">' +
+        '<div class="h4-stk-title">🎮 CONTROLSTROKES</div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-btn="4">LB</span><span class="h4-stk-key" data-btn="5">RB</span><span class="h4-stk-key" data-btn="8">VIEW</span><span class="h4-stk-key" data-btn="9">MENU</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-btn="6">LT<i class="h4-stk-bar"><i></i></i></span><span class="h4-stk-key" data-btn="7">RT<i class="h4-stk-bar"><i></i></i></span></div>' +
+        '<div class="h4-stk-diamond"><span></span><span class="h4-stk-key" data-btn="3">Y</span><span></span><span class="h4-stk-key" data-btn="2">X</span><span class="h4-stk-key" data-btn="0">A</span><span class="h4-stk-key" data-btn="1">B</span><span></span><span></span><span></span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-btn="12">▲</span><span class="h4-stk-key" data-btn="14">◀</span><span class="h4-stk-key" data-btn="15">▶</span><span class="h4-stk-key" data-btn="13">▼</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-key" data-btn="10">L3</span><span class="h4-stk-key" data-btn="11">R3</span><span class="h4-stk-key" data-btn="16">XBOX</span></div>' +
+        '<div class="h4-stk-row"><span class="h4-stk-stick" id="h4-stk-ls"><span class="h4-stk-dot"></span></span><span class="h4-stk-stick" id="h4-stk-rs"><span class="h4-stk-dot"></span></span></div>' +
+        '<div class="h4-stk-status" id="h4-stk-ctrl-status">Sem controle</div>' +
+      '</div>';
+    document.body.appendChild(c);
+    cpsEl = c.querySelector('#h4-stk-cps');
+    // Arrastar pelo cabecalho, salva a posicao
+    var head = c.querySelector('.h4-stk-head');
+    var drag = null;
+    head.addEventListener('pointerdown', function (e) {
+      var r = c.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      if (head.setPointerCapture) { try { head.setPointerCapture(e.pointerId); } catch (err) {} }
+    });
+    head.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      var x = Math.max(0, Math.min(window.innerWidth - 60, e.clientX - drag.dx));
+      var y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.dy));
+      c.style.left = x + 'px'; c.style.top = y + 'px';
+      c.style.right = 'auto'; c.style.bottom = 'auto';
+    });
+    head.addEventListener('pointerup', function () {
+      if (!drag) return;
+      drag = null;
+      try { lsSet(XY_K, JSON.stringify({ x: c.style.left, y: c.style.top })); } catch (e) {}
+    });
+    applyLook();
+  }
+
+  function applyLook() {
+    var c = document.getElementById('h4yz1n-strokes');
+    if (!c) return;
+    c.style.opacity = String(opacityVal);
+    c.style.transform = 'scale(' + sizeVal + ')';
+    c.style.transformOrigin = (posVal === 'br') ? 'bottom right' : (posVal === 'tl' ? 'top left' : 'bottom left');
+    var xy = null;
+    try { xy = JSON.parse(lsGet(XY_K, 'null')); } catch (e) { xy = null; }
+    c.style.left = ''; c.style.top = ''; c.style.right = ''; c.style.bottom = '';
+    if (xy && xy.x && xy.y) { c.style.left = xy.x; c.style.top = xy.y; }
+    else if (posVal === 'br') { c.style.right = '12px'; c.style.bottom = '12px'; }
+    else if (posVal === 'tl') { c.style.left = '12px'; c.style.top = '60px'; }
+    else { c.style.left = '12px'; c.style.bottom = '12px'; }
+    var kb = document.getElementById('h4-stk-keys');
+    var ct = document.getElementById('h4-stk-ctrl');
+    if (kb) kb.style.display = keyOn ? '' : 'none';
+    if (ct) ct.style.display = ctrlOn ? '' : 'none';
+    c.style.display = (keyOn || ctrlOn) ? 'flex' : 'none';
+  }
+
+  function updateKeys() {
+    var c = document.getElementById('h4yz1n-strokes');
+    if (!c || !keyOn) return;
+    var map = {
+      KeyW: !!keysDown.KeyW, KeyA: !!keysDown.KeyA, KeyS: !!keysDown.KeyS, KeyD: !!keysDown.KeyD,
+      Space: !!(keysDown.Space || keysDown.Spacebar),
+      Shift: !!(keysDown.ShiftLeft || keysDown.ShiftRight),
+      LMB: !!mouseDown.LMB, RMB: !!mouseDown.RMB
+    };
+    var els = c.querySelectorAll('#h4-stk-keys [data-key]');
+    for (var i = 0; i < els.length; i++) {
+      var k = els[i].getAttribute('data-key');
+      if (map[k]) els[i].classList.add('on'); else els[i].classList.remove('on');
+    }
+    var now = Date.now();
+    while (clicks.length && now - clicks[0] > 1000) clicks.shift();
+    if (cpsEl) { var v = String(clicks.length); if (cpsEl.textContent !== v) cpsEl.textContent = v; }
+  }
+
+  function ctrlLoop() {
+    if (!ctrlOn) { ctrlLoopRunning = false; return; }
+    ctrlLoopRunning = true;
+    try {
+      var pads = [];
+      try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) { pads = []; }
+      var gp = null;
+      for (var i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { gp = pads[i]; break; } }
+      var c = document.getElementById('h4yz1n-strokes');
+      if (c) {
+        var state = '';
+        if (gp) {
+          for (var b = 0; b < 18; b++) state += (gp.buttons && gp.buttons[b] && gp.buttons[b].pressed) ? '1' : '0';
+          var ax = gp.axes || [];
+          for (var a = 0; a < 4; a++) state += '|' + (ax[a] ? ax[a].toFixed(1) : '0');
+        } else { state = 'none'; }
+        if (state !== lastCtrlState) {
+          lastCtrlState = state;
+          var els = c.querySelectorAll('#h4-stk-ctrl [data-btn]');
+          for (var j = 0; j < els.length; j++) {
+            var idx = parseInt(els[j].getAttribute('data-btn'), 10);
+            var pressed = !!(gp && gp.buttons && gp.buttons[idx] && gp.buttons[idx].pressed);
+            if (pressed) els[j].classList.add('on'); else els[j].classList.remove('on');
+            var bar = els[j].querySelector('.h4-stk-bar i');
+            if (bar) bar.style.width = (gp && gp.buttons && gp.buttons[idx]) ? Math.round((gp.buttons[idx].value || 0) * 100) + '%' : '0%';
+          }
+          var st = document.getElementById('h4-stk-ctrl-status');
+          if (st) st.textContent = gp ? ('Controle: ' + String(gp.id || '').slice(0, 28)) : 'Sem controle';
+          var ax2 = (gp && gp.axes) || [0, 0, 0, 0];
+          var ls = document.getElementById('h4-stk-ls');
+          var rs = document.getElementById('h4-stk-rs');
+          if (ls) { var d1 = ls.querySelector('.h4-stk-dot'); if (d1) { d1.style.left = (11 + (ax2[0] || 0) * 10) + 'px'; d1.style.top = (11 + (ax2[1] || 0) * 10) + 'px'; } }
+          if (rs) { var d2 = rs.querySelector('.h4-stk-dot'); if (d2) { d2.style.left = (11 + (ax2[2] || 0) * 10) + 'px'; d2.style.top = (11 + (ax2[3] || 0) * 10) + 'px'; } }
+        }
+      }
+    } catch (e) {}
+    requestAnimationFrame(ctrlLoop);
+  }
+  function ctrlStart() { if (ctrlOn && !ctrlLoopRunning) requestAnimationFrame(ctrlLoop); }
+
+  function setKey(on) {
+    keyOn = !!on; lsSet(KEY_ON, keyOn ? '1' : '0');
+    if (!keyOn) { keysDown = {}; mouseDown = { LMB: false, RMB: false, MMB: false }; clicks = []; }
+    buildOverlay(); applyLook(); updateKeys(); updatePanelStatus();
+  }
+  function setCtrl(on) {
+    ctrlOn = !!on; lsSet(CTRL_ON, ctrlOn ? '1' : '0');
+    lastCtrlState = '';
+    buildOverlay(); applyLook();
+    if (ctrlOn) ctrlStart();
+    updatePanelStatus();
+  }
+  window.H4YZ1N_STROKES = {
+    isKeyOn: function () { return keyOn; },
+    isCtrlOn: function () { return ctrlOn; },
+    setKey: setKey, setCtrl: setCtrl,
+    setSize: function (v) { sizeVal = v; lsSet(SIZE_K, v); applyLook(); },
+    setOpacity: function (v) { opacityVal = v; lsSet(OP_K, String(v)); applyLook(); },
+    setPos: function (v) { posVal = v; lsSet(POS_K, v); try { localStorage.removeItem(XY_K); } catch (e) {} applyLook(); },
+    updateStatus: updatePanelStatus
+  };
+
+  function updatePanelStatus() {
+    try {
+      var s = document.getElementById('bx-strokes-status');
+      if (s) s.textContent = 'KeyStrokes: ' + (keyOn ? 'ON' : 'OFF') + ' • ControlStrokes: ' + (ctrlOn ? 'ON' : 'OFF') + ' — desligado por padrao, para nao pesar no input.';
+    } catch (e) {}
+  }
+
+  // Teclado e mouse: so atualiza o overlay, nunca bloqueia a tecla.
+  // Sem polling por frame quando desligado.
+  window.addEventListener('keydown', function (e) {
+    if (!keyOn || !e.code) return;
+    if (isTypingTarget(e.target)) return;
+    keysDown[e.code] = true; updateKeys();
+  }, true);
+  window.addEventListener('keyup', function (e) {
+    if (!keyOn || !e.code) return;
+    delete keysDown[e.code]; updateKeys();
+  }, true);
+  window.addEventListener('blur', function () { keysDown = {}; mouseDown = { LMB: false, RMB: false, MMB: false }; updateKeys(); });
+  document.addEventListener('mousedown', function (e) {
+    if (!keyOn) return;
+    if (isTypingTarget(e.target)) return;
+    if (e.button === 0) { mouseDown.LMB = true; clicks.push(Date.now()); }
+    if (e.button === 2) { mouseDown.RMB = true; }
+    if (e.button === 1) { mouseDown.MMB = true; }
+    updateKeys();
+  }, true);
+  window.addEventListener('mouseup', function (e) {
+    if (!keyOn) return;
+    if (e.button === 0) mouseDown.LMB = false;
+    if (e.button === 2) mouseDown.RMB = false;
+    if (e.button === 1) mouseDown.MMB = false;
+    updateKeys();
+  }, true);
+
+  // ---------- Aba STROKES no painel (mesmo padrao da aba KEEPER) ----------
+  function el(tag, cls, html) { var d = document.createElement(tag); if (cls) d.className = cls; if (html !== undefined) d.innerHTML = html; return d; }
+  function row(label, control) { var r = el('div', 'bx-control'); r.appendChild(el('label', '', label)); r.appendChild(control); return r; }
+  function sw(on, onclick, label) {
+    var d = el('div', 'bx-switch' + (on ? ' on' : ''));
+    d.setAttribute('tabindex', '0'); d.setAttribute('role', 'switch');
+    d.setAttribute('aria-checked', on ? 'true' : 'false'); d.setAttribute('aria-label', label);
+    function toggle() {
+      var isOn = !d.classList.contains('on');
+      d.classList.toggle('on', isOn);
+      d.setAttribute('aria-checked', isOn ? 'true' : 'false');
+      onclick(isOn);
+    }
+    d.onclick = toggle;
+    d.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    return d;
+  }
+  function injectTab() {
+    var panel = document.getElementById('bx-unified-panel');
+    if (!panel || document.getElementById('bx-content-strokes')) return false;
+    var tabs = panel.querySelector('#bx-tabs');
+    if (!tabs) return false;
+    var tab = el('div', 'bx-tab', 'STROKES ⌨️');
+    tab.dataset.tab = 'strokes';
+    tab.onclick = function () {
+      panel.querySelectorAll('.bx-tab').forEach(function (t) { t.classList.remove('active'); });
+      panel.querySelectorAll('.bx-tab-content').forEach(function (c) { c.classList.remove('active'); });
+      tab.classList.add('active');
+      var c = panel.querySelector('#bx-content-strokes');
+      if (c) c.classList.add('active');
+    };
+    tabs.appendChild(tab);
+    var content = el('div', 'bx-tab-content');
+    content.id = 'bx-content-strokes';
+    var sec = function (t) { content.appendChild(el('div', 'bx-section-title', t)); };
+    sec('⌨️ STROKES — TECLAS E CONTROLE NA TELA');
+    var note = el('div', '', '<b>Estilo Minecraft:</b> as teclas WASD, Espaço, Shift e os cliques LMB / RMB acendem quando você aperta. No controle, A B X Y, LB RB, LT RT, D-pad, Start / Back e os sticks acendem na hora. Quando o XPAD mapeia teclado para controle, o botão do controle acende junto.');
+    note.style.cssText = 'font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;';
+    content.appendChild(note);
+    var status = el('div', '', '');
+    status.id = 'bx-strokes-status';
+    status.style.cssText = 'font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;';
+    content.appendChild(status);
+    content.appendChild(row('KeyStrokes — teclas na tela', sw(keyOn, function (on) { setKey(on); }, 'KeyStrokes')));
+    content.appendChild(row('ControlStrokes — controle na tela', sw(ctrlOn, function (on) { setCtrl(on); }, 'ControlStrokes')));
+    var sizeSel = el('select', '', '<option value="0.8">Pequeno</option><option value="1">Médio</option><option value="1.25">Grande</option>');
+    sizeSel.value = sizeVal;
+    sizeSel.onchange = function () { window.H4YZ1N_STROKES.setSize(sizeSel.value); };
+    content.appendChild(row('Tamanho do overlay', sizeSel));
+    var opInput = el('input', '', '');
+    opInput.type = 'range'; opInput.min = '0.3'; opInput.max = '1'; opInput.step = '0.05'; opInput.value = String(opacityVal);
+    opInput.oninput = function () { window.H4YZ1N_STROKES.setOpacity(parseFloat(opInput.value)); };
+    content.appendChild(row('Opacidade', opInput));
+    var posSel = el('select', '', '<option value="bl">Embaixo à esquerda</option><option value="br">Embaixo à direita</option><option value="tl">Em cima à esquerda</option>');
+    posSel.value = posVal;
+    posSel.onchange = function () { window.H4YZ1N_STROKES.setPos(posSel.value); };
+    content.appendChild(row('Posição', posSel));
+    var info = el('div', '', 'Desligado por padrão, para não pesar no input. O overlay não bloqueia o jogo (toque passa direto) e dá para arrastar pelo cabeçalho ⌨️ STROKES. CPS é quantos cliques com o botão esquerdo por segundo.');
+    info.style.cssText = 'font-size:10px;color:#ccc;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-top:8px;line-height:1.5;';
+    content.appendChild(info);
+    var st = panel.querySelector('#bx-status');
+    if (st) panel.insertBefore(content, st); else panel.appendChild(content);
+    updatePanelStatus();
+    return true;
+  }
+  function boot() {
+    buildOverlay();
+    if (document.getElementById('bx-unified-panel')) injectTab();
+    if (ctrlOn) ctrlStart();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  setInterval(boot, 2000);
+  document.addEventListener('click', function () { setTimeout(boot, 300); });
+})();
+// ==================== FIM H4YZ1N STROKES ====================
