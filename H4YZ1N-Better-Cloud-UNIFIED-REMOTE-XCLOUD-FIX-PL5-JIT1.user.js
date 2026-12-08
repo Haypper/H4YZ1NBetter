@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         H4YZ1N-Better Cloud UNIFIED - Force Old Site + DLSS5 + RHI + GTA
 // @namespace    https://www.instagram.com/xzfelipezs
-// @version      9.5.0-h4yz1n-strokes
-// @description  H4YZ1N-Better Cloud UNICO v9.5 — KeyStrokes + ControlStrokes estilo Minecraft (teclado e controle na tela, com toggle) — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
+// @version      9.8.0-h4yz1n-rtcstats
+// @description  H4YZ1N-Better Cloud UNICO v9.8 — HUD TOP10 com BTR/PL/Ping REAIS via RTC getStats() quando o HUD do Better Cloud nao esta presente (sem dados, continua "—"; sem loop novo) — v9.7 — otimizado para PC/iOS/Android/Xbox Edge/Safari, bugs corrigidos, loops unificados, plataforma detectada — v9.6 — TOP10: perfis por jogo, replay 30s, HUD Ping/FPS/BTR/PL, botoes de toque, painel pelo controle, limite FPS, backup JSON, bateria do controle, teste de servidor, macros — v9.5 — KeyStrokes + ControlStrokes estilo Minecraft (teclado e controle na tela, com toggle) — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
 // @author       H4YZ1N (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
@@ -35,6 +35,85 @@
 
 "use strict";
 
+
+// ==================== H4YZ1N PLATAFORMA + LOOP COMPARTILHADO v9.7 ====================
+// Detecta a plataforma UMA VEZ no inicio e aplica os padroes certos.
+// PC: qualidade e FPS. iOS/Safari: bateria e memoria, sem WebGL pesado.
+// Android: toque e bateria. Xbox Edge: BAIXO LAG, sem WebGL pesado.
+// O usuario pode trocar o perfil na aba PLATAFORMA do painel (sem recarregar).
+(function H4YZ1NPlatform(){
+  'use strict';
+  var ua = (navigator.userAgent || '');
+  var plat = (navigator.platform || '');
+  var isIOS = /iPhone|iPad|iPod/.test(ua) || (plat === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var isAndroid = /Android/.test(ua);
+  var isXbox = /Xbox/.test(ua);
+  var isEdge = /Edg\//.test(ua);
+  var isSafari = /Safari/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua);
+  var isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  function auto(){ if (isXbox) return 'xbox'; if (isIOS) return 'ios'; if (isAndroid) return 'android'; if (isSafari) return 'safari'; return 'pc'; }
+  var saved = 'auto';
+  try { saved = localStorage.getItem('h4yz1n_platform') || 'auto'; } catch (e) {}
+  if (['auto','pc','ios','android','xbox','safari'].indexOf(saved) === -1) saved = 'auto';
+  var PROFILES = {
+    pc:      { label: 'PC',           veyraCap: 1.0,  dprCap: 1.25, jitterMs: 5000,  hudMs: 2000, detectMs: 5000,  gpMs: 50,  fg: true },
+    ios:     { label: 'iOS / Safari', veyraCap: 0.6,  dprCap: 1,    jitterMs: 10000, hudMs: 3000, detectMs: 10000, gpMs: 100, fg: false },
+    safari:  { label: 'Safari',       veyraCap: 0.75, dprCap: 1,    jitterMs: 10000, hudMs: 3000, detectMs: 10000, gpMs: 100, fg: false },
+    android: { label: 'Android',      veyraCap: 0.6,  dprCap: 1,    jitterMs: 10000, hudMs: 3000, detectMs: 10000, gpMs: 100, fg: false },
+    xbox:    { label: 'Xbox Edge',    veyraCap: 0.5,  dprCap: 1,    jitterMs: 10000, hudMs: 3000, detectMs: 10000, gpMs: 100, fg: false }
+  };
+  var prof = saved === 'auto' ? auto() : saved;
+  var P = PROFILES[prof] || PROFILES.pc;
+  // Xbox: BAIXO LAG ON por padrao (so quando o usuario nunca escolheu — o Edge do Xbox One S nao aguenta WebGL pesado)
+  try { if (prof === 'xbox' && localStorage.getItem('h4yz1n_lowlag') === null) localStorage.setItem('h4yz1n_lowlag', '1'); } catch (e) {}
+  // Loop de gamepad compartilhado: 1 getGamepads() por tick, cacheado.
+  // Antes cada modulo chamava navigator.getGamepads() no seu proprio loop.
+  var _pad = null, _padAt = 0;
+  function getPad(){
+    var now = performance.now();
+    if (now - _padAt < P.gpMs) return _pad;
+    _padAt = now; _pad = null;
+    try {
+      var ps = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (var i = 0; i < ps.length; i++) { if (ps[i] && ps[i].connected) { _pad = ps[i]; break; } }
+    } catch (e) { _pad = null; }
+    return _pad;
+  }
+  // Watchdog de boot com teto: tenta injetar a aba ate 45x (90s) e para.
+  // Antes cada modulo rodava setInterval(boot, 2000) PARA SEMPRE.
+  function bootWatch(fn){
+    var tries = 0;
+    var id = setInterval(function(){
+      tries++;
+      try { fn(); } catch (e) {}
+      if (tries >= 45) clearInterval(id);
+    }, 2000);
+    return id;
+  }
+  window.H4YZ1N_PLATFORM = {
+    detected: auto(), profile: prof, label: P.label,
+    isIOS: isIOS, isAndroid: isAndroid, isXbox: isXbox, isEdge: isEdge, isSafari: isSafari, isTouch: isTouch,
+    veyraCap: P.veyraCap, dprCap: P.dprCap, jitterMs: P.jitterMs, hudMs: P.hudMs,
+    detectMs: P.detectMs, gpMs: P.gpMs, fg: P.fg,
+    set: function(name){
+      try { localStorage.setItem('h4yz1n_platform', name); } catch (e) {}
+      var np = name === 'auto' ? auto() : name;
+      var nP = PROFILES[np] || PROFILES.pc;
+      var self = window.H4YZ1N_PLATFORM;
+      self.profile = np; self.label = nP.label;
+      self.veyraCap = nP.veyraCap; self.dprCap = nP.dprCap;
+      self.jitterMs = nP.jitterMs; self.hudMs = nP.hudMs;
+      self.detectMs = nP.detectMs; self.gpMs = nP.gpMs; self.fg = nP.fg;
+      try { console.log('[H4YZ1N PLATAFORMA] perfil trocado: ' + nP.label); } catch (e) {}
+      return np;
+    }
+  };
+  window.H4YZ1N_GP = { get: getPad };
+  window.H4YZ1N_BOOTWATCH = bootWatch;
+  try { console.log('%c[H4YZ1N PLATAFORMA]', 'color:#00ff88;font-weight:bold', 'detectado: ' + auto() + ' | perfil: ' + P.label + ' | veyraCap ' + P.veyraCap + ' | jitter ' + P.jitterMs + 'ms'); } catch (e) {}
+})();
+// ==================== FIM H4YZ1N PLATAFORMA v9.7 ====================
+
 // ==================== H4YZ1N KEEPER v1.0 — INTEGRADO (sem painel proprio) ====================
 // Origem: H4YZ1N-Edge-Background-Keeper.user.js v1.0 (Edge do Xbox One S).
 // O painel flutuante original do Keeper NAO e criado aqui. O controle fica
@@ -53,7 +132,7 @@
   var enabled = false;
   var spoofed = false;
   var audioCtx = null, wakeLock = null;
-  var saveTimer = null, heartbeatTimer = null;
+  var saveTimer = null; // v9.7: heartbeatTimer removido (ver start/stop)
 
   function readStored() {
     try {
@@ -109,11 +188,14 @@
       if (audioCtx.resume) audioCtx.resume().catch(function () {});
     } catch (e) {}
   }
+  var _lastSaveUrl = '', _lastSaveY = -1;
   function saveState() {
     try {
+      // v9.7: antes escrevia 3 chaves a cada 5s mesmo sem mudar nada; agora so grava URL/rolagem quando mudam
+      var u = location.href, y = window.scrollY || 0;
+      if (u !== _lastSaveUrl) { localStorage.setItem('h4yz1n_last_url', u); _lastSaveUrl = u; }
+      if (y !== _lastSaveY) { localStorage.setItem('h4yz1n_scroll', String(y)); _lastSaveY = y; }
       localStorage.setItem('h4yz1n_last_alive', String(Date.now()));
-      localStorage.setItem('h4yz1n_last_url', location.href);
-      localStorage.setItem('h4yz1n_scroll', String(window.scrollY || 0));
     } catch (e) {}
   }
   function start() {
@@ -124,9 +206,8 @@
     applySpoof();
     try { saveState(); } catch (e) {}
     if (saveTimer) clearInterval(saveTimer);
-    saveTimer = setInterval(saveState, 5000); // v9.3: 5s basta p/ restaurar; menos escrita em localStorage
-    if (heartbeatTimer) clearInterval(heartbeatTimer);
-    heartbeatTimer = setInterval(function () { try { document.title = document.title; } catch (e) {} }, 1000);
+    saveTimer = setInterval(saveState, (window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.jitterMs : 5000)); // v9.7: 5s no PC, 10s no iOS/Xbox
+    // v9.7: heartbeat de 1s REMOVIDO — document.title = document.title nao fazia nada e acordava o DOM a cada segundo; o Wake Lock ja e renovado no visibilitychange
     pedirWakeLock();
     iniciarAudioSilencioso();
     updateStatus();
@@ -138,7 +219,6 @@
     window.__H4YZ1N_KEEPER_ENABLED = false;
     saveStored(false);
     if (saveTimer) { clearInterval(saveTimer); saveTimer = null; }
-    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     try { if (wakeLock) { var wl = wakeLock; wakeLock = null; wl.release().catch(function () {}); } } catch (e) {}
     try { if (audioCtx && audioCtx.suspend) audioCtx.suspend().catch(function () {}); } catch (e) {}
     removeSpoof();
@@ -244,6 +324,8 @@
     var JIT_TARGET_MS = 120;
     var BTR_UNLOCK_KEY = 'h4yz1n_btr_unlocked';
     function btrLocked(){
+      // v9.7: antes lia localStorage (IO sincrono) em CADA patch de SDP e em CADA setParameters; agora le a flag em memoria
+      try { if (typeof window.__H4YZ1N_BTR_LOCKED === 'boolean') return window.__H4YZ1N_BTR_LOCKED; } catch (e) {}
       try { var v = localStorage.getItem(BTR_UNLOCK_KEY); if (v === null) return false; return v !== '1' && v !== 'true'; } catch (e) { return false; }
     }
     function patchSdp(sdp){
@@ -290,6 +372,8 @@
     // receivers. O teto de 5Mb nos senders so e reaplicado quando a trava
     // esta ligada (fallback v9.4); destravado, so o jitter e aplicado.
     var _pcs = [];
+    var _jitterApplied = new WeakSet(); // v9.7: receivers que ja receberam 120ms nao sao reescritos a cada 5s
+    var _lastJitterAt = 0;
     try {
       var _OrigPC = window.RTCPeerConnection;
       if (_OrigPC && !_OrigPC._h4yz1nTracked) {
@@ -301,10 +385,13 @@
     } catch (e) {}
     function applyJitter() {
       try {
+        // v9.7: throttle por plataforma (5s PC / 10s iOS-Xbox) e poda de PCs fechados — _pcs crescia sem fim (vazamento)
+        var _now = Date.now(); var _jm = (window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.jitterMs : 5000); if (_now - _lastJitterAt < _jm) return; _lastJitterAt = _now;
+        _pcs = _pcs.filter(function (pc) { try { return pc && pc.connectionState !== 'closed' && pc.connectionState !== 'failed'; } catch (e) { return true; } });
         _pcs.forEach(function (pc) {
           try {
             var recs = pc.getReceivers ? pc.getReceivers() : [];
-            recs.forEach(function (r) { try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = JIT_TARGET_MS; } catch (e2) {} });
+            recs.forEach(function (r) { try { if ('jitterBufferTarget' in r && !_jitterApplied.has(r)) { r.jitterBufferTarget = JIT_TARGET_MS; _jitterApplied.add(r); } } catch (e2) {} });
             // v9.4: teto de 5Mb nos senders so quando a trava esta ligada.
             if (!btrLocked()) return;
             var sends = pc.getSenders ? pc.getSenders() : [];
@@ -325,7 +412,7 @@
     setInterval(applyJitter, 5000);
     setTimeout(applyJitter, 2000);
     console.log('%c[H4YZ1N FIX PL/JIT]', 'color:#00ff88;font-weight:bold', (btrLocked() ? 'BTR travado em 5 Mb/s (fallback)' : 'BTR DESTRAVADO (livre)') + ' | jitterBuffer 120ms | RHI recomendado: D3D11 (WebCodecs)');
-    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS, applyJitter: applyJitter, isLocked: btrLocked, isUnlocked: function () { return !btrLocked(); } };
+    window.H4YZ1N_FIX_PL = { btrKbps: FIX_BTR_KBPS, jitterTargetMs: JIT_TARGET_MS, applyJitter: applyJitter, isLocked: btrLocked, isUnlocked: function () { return !btrLocked(); }, getPCs: function () { try { return _pcs.filter(function (pc) { try { return pc && pc.connectionState !== 'closed' && pc.connectionState !== 'failed'; } catch (e) { return true; } }); } catch (e) { return []; } } }; // v9.8: HUD TOP10 le getStats() destas PCs ja existentes
   } catch(e){ console.error('[H4YZ1N FIX PL]', e); }
 })();
 // ==================== FIM FIX PL / JIT 1 + BTR DESTRAVADO v9.4 ====================
@@ -350,7 +437,7 @@
     syncUI: syncUI,
     set: function (on) {
       on = !!on;
-      window.H4YZ1N_BTR.unlocked = on; save(on); syncUI(on);
+      window.H4YZ1N_BTR.unlocked = on; save(on); try { window.__H4YZ1N_BTR_LOCKED = !on; } catch (e) {} syncUI(on);
       try { if (window.H4YZ1N_FIX_PL && window.H4YZ1N_FIX_PL.applyJitter) window.H4YZ1N_FIX_PL.applyJitter(); } catch (e) {}
       return on;
     }
@@ -581,11 +668,11 @@
         for (var i = 0; i < GATE_TEXTS.length; i++){ if (bodyText.indexOf(norm(GATE_TEXTS[i])) !== -1){ hasGate = true; break; } }
         if (!hasGate) return;
         var btn = findContinueBtn(document);
-        if (btn){ try { btn.click(); console.log('[H4YZ1N-Better Cloud SafariDirect] Clicou em continuar no navegador'); return; } catch(e){} }
+        if (btn){ try { btn.click(); window.__H4YZ1N_GATE_DONE = true; console.log('[H4YZ1N-Better Cloud SafariDirect] Clicou em continuar no navegador'); return; } catch(e){} }
       } catch(e){}
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ tryDismissGate(); });
-    setInterval(function(){ tryDismissGate(); }, 1000);
+    var _gateTries = 0, _gateTimer = setInterval(function(){ _gateTries++; tryDismissGate(); if (window.__H4YZ1N_GATE_DONE || _gateTries >= 30) clearInterval(_gateTimer); }, 2000); // v9.7: antes varria o DOM (innerText + botoes) a cada 1s PARA SEMPRE; agora 30 tentativas (60s) e para
     function goFullscreen(){
       try {
         var el = document.documentElement;
@@ -1387,6 +1474,7 @@ main();
     xpadMouse.ry = Math.max(-1, Math.min(1, xpadMouse.ry + dy * f));
     xpadMouse.lastMove = performance.now();
     st.axes[2] = xpadMouse.rx; st.axes[3] = xpadMouse.ry; st.timestamp = performance.now();
+    xpadStartDecay();
   }
   // v9.3: o loop de decay rodava rAF P/ SEMPRE, mesmo com XPAD desligado.
   // Agora so roda quando o XPAD esta ligado, e para sozinho quando desliga.
@@ -1394,6 +1482,8 @@ main();
   function xpadDecayLoop() {
     if (!xpad.enabled) { xpadDecayRunning = false; return; }
     xpadDecayRunning = true;
+    // v9.7: para sozinho quando o mouse esta parado (antes rodava rAF para sempre com XPAD ligado)
+    if (performance.now() - xpadMouse.lastMove > 600 && Math.abs(xpadMouse.rx) < 0.02 && Math.abs(xpadMouse.ry) < 0.02) { xpadDecayRunning = false; return; }
     try {
       if (xpadState && performance.now() - xpadMouse.lastMove > 60) {
         xpadMouse.rx *= 0.82; xpadMouse.ry *= 0.82;
@@ -1558,14 +1648,18 @@ main();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(xpadBuildTouch, 1500); });
   else setTimeout(xpadBuildTouch, 1500);
-  setInterval(function () { if (xpad.enabled && xpad.showTouch) xpadBuildTouch(); }, 4000); // v9.3: so constroi overlay de toque com XPAD ligado
+  // v9.7: antes reconstruia o overlay de toque INTEIRO (DOM + listeners) a cada 4s; agora constroi 1x e so reconstrói ao girar/redimensionar
+  var _xpadTouchRebuildT = null;
+  function _xpadTouchRebuildSoon(){ if (_xpadTouchRebuildT) return; _xpadTouchRebuildT = setTimeout(function(){ _xpadTouchRebuildT = null; if (xpad.enabled && xpad.showTouch) xpadBuildTouch(); }, 300); }
+  window.addEventListener('orientationchange', _xpadTouchRebuildSoon);
+  window.addEventListener('resize', _xpadTouchRebuildSoon);
 
   // ==================== FIM XPAD (lógica) — overlay de toque vem em xpadBuildTouch() ====================
   // Re-instala o patch se o Xbox / H4YZ1N-Better Cloud sobrescrever getGamepads
   // (acontece nos 2 modos ao trocar de jogo/modo — era o que matava o cheat no Remote)
   function installGamepadPatch() {
     try {
-      if (navigator.getGamepads && navigator.getGamepads._bxDualPatched) return;
+      if (navigator.getGamepads && navigator.getGamepads._h4yz1nXpad) return; // v9.7: flag propria (antes usava _bxDualPatched, que o CONTROLE tambem marcava — o XPAD as vezes nem instalava)
       var base = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : origGetGamepads;
       // Guarda o original REAL (sem o nosso patch) para não encadear patches
       if (!navigator.getGamepads._bxDualOriginal) origGetGamepads = base;
@@ -1592,12 +1686,14 @@ main();
         // 3) Senão, deixa o controle físico / site como está
         return real;
       };
-      patched._bxDualPatched = true;
+      patched._h4yz1nXpad = true;
       navigator.getGamepads = patched;
     } catch (e) {}
   }
   installGamepadPatch();
-  setInterval(installGamepadPatch, 5000); // v9.3: 5s basta p/ reinstalar o patch apos trocar de jogo
+  // v9.7: reinstala no evento gamepadconnected + watchdog lento (antes a cada 5s para sempre)
+  window.addEventListener('gamepadconnected', function(){ setTimeout(installGamepadPatch, 300); });
+  setInterval(installGamepadPatch, 30000);
 
   function pressButton(idx, hold) {
     hold = hold || 120;
@@ -1634,6 +1730,8 @@ main();
   }
 
   // ---------- 10. PAINEL ----------
+  // eDEX-UI v9.8: logo redonda H4YZ1N embutida (base64, 128px) — sem host externo, funciona offline no Safari/Edge
+  var H4YZ1N_LOGO = 'data:image/png;base64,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';
   function initUnifiedPanel() {
     if (document.getElementById('bx-unified-panel')) {
       // SPA: painel já existe, só atualiza o modo (Remote <-> Nuvem sem reload)
@@ -1645,38 +1743,46 @@ main();
 
     var style = document.createElement('style');
     style.textContent = [
-      '#bx-unified-panel { position:fixed; top:60px; right:12px; width:380px; max-width:calc(100vw - 24px); max-height:88vh; z-index:9999999; background:rgba(12,12,12,0.97); border:1px solid #00ff88; border-radius:18px; box-shadow:0 16px 50px rgba(0,0,0,0.85); font-family:Inter,Segoe UI,sans-serif; color:#eee; display:flex; flex-direction:column; backdrop-filter:blur(12px); box-sizing:border-box; overflow:hidden; }',
+      '#bx-unified-panel { position:fixed; top:60px; right:12px; width:380px; max-width:calc(100vw - 24px); max-height:88vh; z-index:9999999; background:rgba(6,12,14,0.92); background-image:linear-gradient(rgba(0,255,140,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,140,0.03) 1px, transparent 1px), repeating-linear-gradient(0deg, rgba(0,0,0,0.12) 0 1px, transparent 1px 3px); background-size:24px 24px, 24px 24px, 100% 3px; border:1px solid rgba(0,255,140,0.45); border-radius:12px; box-shadow:0 0 0 1px rgba(0,229,255,0.15), 0 0 28px rgba(0,255,140,0.22), 0 16px 50px rgba(0,0,0,0.85); font-family:ui-monospace, Menlo, Consolas, "JetBrains Mono", monospace; color:#c8f5dd; display:flex; flex-direction:column; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); box-sizing:border-box; overflow:hidden; }',
       '#bx-unified-panel * { box-sizing:border-box; }',
-      '#bx-unified-header { padding:12px 16px; background:linear-gradient(90deg,#00ff88 0%,#00ccff 50%,#7a5cff 100%); color:#000; font-weight:900; font-size:13px; border-radius:18px 18px 0 0; cursor:move; display:flex; justify-content:space-between; align-items:center; touch-action:none; }',
-      '#bx-tabs { display:flex; gap:4px; padding:8px 10px; background:#0e0e0e; border-bottom:1px solid #222; flex-wrap:wrap; }',
-      '.bx-tab { padding:7px 6px; border-radius:20px; background:#1e1e1e; border:1px solid #2a2a2a; color:#aaa; font-size:10px; font-weight:700; cursor:pointer; flex:1 1 30%; min-width:0; max-width:100%; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
-      '.bx-tab.active { background:#00ff88; color:#000; border-color:#00ff88; }',
-      '.bx-tab-content { display:none; padding:12px; overflow-y:auto; overflow-x:hidden; flex:1; max-height:62vh; min-width:0; word-break:break-word; }',
+      '#bx-unified-panel button, #bx-unified-panel select, #bx-unified-panel input { font-family:ui-monospace, Menlo, Consolas, monospace; }',
+      '#bx-unified-header { padding:10px 14px; background:rgba(0,20,14,0.85); color:#00ff8c; font-weight:900; font-size:13px; letter-spacing:1px; border-bottom:1px solid rgba(0,255,140,0.35); border-radius:12px 12px 0 0; cursor:move; display:flex; justify-content:space-between; align-items:center; touch-action:none; text-shadow:0 0 10px rgba(0,255,140,0.7); }',
+      '#bx-unified-header .bx-header-brand { display:flex; align-items:center; gap:10px; min-width:0; }',
+      '#bx-logo { width:42px; height:42px; border-radius:50%; object-fit:cover; flex-shrink:0; border:2px solid #00ff8c; box-shadow:0 0 12px rgba(0,255,140,0.8), 0 0 22px rgba(0,229,255,0.45); background:#061014; }',
+      '#bx-unified-header .bx-ver { color:#00e5ff; font-size:11px; }',
+      '#bx-tabs { display:flex; gap:4px; padding:8px 10px; background:rgba(4,10,12,0.9); border-bottom:1px solid rgba(0,255,140,0.25); flex-wrap:wrap; }',
+      '.bx-tab { padding:7px 6px; border-radius:6px; background:rgba(0,255,140,0.06); border:1px solid rgba(0,255,140,0.22); color:#8fd8b0; font-size:10px; font-weight:700; letter-spacing:0.5px; cursor:pointer; flex:1 1 30%; min-width:0; max-width:100%; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.bx-tab.active { background:#00ff8c; color:#00140a; border-color:#00ff8c; box-shadow:0 0 12px rgba(0,255,140,0.6); }',
+      '.bx-tab-content { display:none; padding:12px; overflow-y:auto; overflow-x:hidden; flex:1; max-height:62vh; min-width:0; word-break:break-word; scrollbar-width:thin; scrollbar-color:#00ff8c transparent; }',
       '.bx-tab-content.active { display:block; }',
-      '.bx-section-title { font-size:12px; font-weight:800; color:#00ff88; margin:12px 0 8px 0; letter-spacing:0.5px; }',
-      '.bx-control { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 10px; background:#171717; border-radius:10px; margin-bottom:8px; border:1px solid #252525; min-width:0; }',
-      '.bx-control label { font-size:12px; font-weight:600; flex:1 1 120px; min-width:0; }',
-      '.bx-control select, .bx-control input { background:#0f0f0f; border:1px solid #333; color:#eee; border-radius:8px; padding:4px 8px; font-size:12px; max-width:100%; min-width:0; }',
-      '.bx-control input[type=range] { flex:1 1 110px; min-width:80px; }',
-      '.bx-switch { width:42px; height:24px; background:#333; border-radius:12px; position:relative; cursor:pointer; transition:.2s; flex-shrink:0; }',
-      '.bx-switch.on { background:#00ff88; }',
-      '.bx-switch::after { content:""; position:absolute; top:2px; left:2px; width:20px; height:20px; background:#fff; border-radius:50%; transition:.2s; }',
+      '.bx-tab-content::-webkit-scrollbar { width:5px; }',
+      '.bx-tab-content::-webkit-scrollbar-thumb { background:#00ff8c; border-radius:3px; }',
+      '.bx-section-title { font-size:11px; font-weight:800; color:#00e5ff; margin:12px 0 8px 0; letter-spacing:1.5px; text-transform:uppercase; text-shadow:0 0 8px rgba(0,229,255,0.6); }',
+      '.bx-control { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 10px; background:rgba(0,255,140,0.05); border-radius:8px; margin-bottom:8px; border:1px solid rgba(0,255,140,0.18); min-width:0; }',
+      '.bx-control label { font-size:12px; font-weight:600; flex:1 1 120px; min-width:0; color:#c8f5dd; }',
+      '.bx-control select, .bx-control input { background:#061014; border:1px solid rgba(0,255,140,0.35); color:#c8f5dd; border-radius:6px; padding:4px 8px; font-size:12px; max-width:100%; min-width:0; }',
+      '.bx-control input[type=range] { flex:1 1 110px; min-width:80px; accent-color:#00ff8c; }',
+      '.bx-switch { width:42px; height:24px; background:#1a2b24; border:1px solid rgba(0,255,140,0.35); border-radius:12px; position:relative; cursor:pointer; transition:.2s; flex-shrink:0; }',
+      '.bx-switch.on { background:#00ff8c; box-shadow:0 0 12px rgba(0,255,140,0.8); }',
+      '.bx-switch::after { content:""; position:absolute; top:2px; left:2px; width:18px; height:18px; background:#fff; border-radius:50%; transition:.2s; }',
       '.bx-switch.on::after { left:20px; }',
-      '.gta-item { padding:9px 11px; margin-bottom:7px; background:#1a1a1a; border-radius:11px; border:1px solid #2a2a2a; cursor:pointer; }',
-      '.gta-item:hover { border-color:#00ff88; background:#222; }',
+      '.gta-item { padding:9px 11px; margin-bottom:7px; background:rgba(0,255,140,0.05); border-radius:8px; border:1px solid rgba(0,255,140,0.2); cursor:pointer; }',
+      '.gta-item:hover { border-color:#00ff8c; background:rgba(0,255,140,0.12); box-shadow:0 0 10px rgba(0,255,140,0.3); }',
       '.gta-name { font-weight:800; font-size:12px; }',
-      '.gta-seq { font-size:10px; color:#888; margin-top:3px; }',
-      '.gta-phone { font-size:10px; color:#00ff88; }',
-      '#bx-status { padding:9px 14px; font-size:11px; background:#0a0a0a; border-top:1px solid #222; color:#777; border-radius:0; }',
-      '#bx-credits { padding:10px 14px; font-size:11px; text-align:center; background:#0a0a0a; border-top:1px solid #222; color:#aaa; border-radius:0 0 18px 18px; }',
-      '#bx-toggle-btn { position:fixed; top:18px; right:18px; z-index:9999998; background:linear-gradient(90deg,#00ff88,#00ccff); color:#000; border:none; border-radius:50%; width:54px; height:54px; font-size:26px; cursor:pointer; box-shadow:0 6px 20px rgba(0,255,136,.5); display:none; font-weight:900; }'
+      '.gta-seq { font-size:10px; color:#8fd8b0; margin-top:3px; }',
+      '.gta-phone { font-size:10px; color:#00e5ff; }',
+      '#bx-status { padding:9px 14px; font-size:11px; background:rgba(4,10,12,0.9); border-top:1px solid rgba(0,255,140,0.25); color:#00e5ff; border-radius:0; }',
+      '#bx-credits { padding:10px 14px; font-size:11px; text-align:center; background:rgba(4,10,12,0.9); border-top:1px solid rgba(0,255,140,0.25); color:#8fd8b0; border-radius:0 0 12px 12px; }',
+      '#bx-toggle-btn { position:fixed; top:18px; right:18px; z-index:9999998; background:rgba(6,16,20,0.9); border:2px solid #00ff8c; border-radius:50%; width:56px; height:56px; padding:0; overflow:hidden; cursor:pointer; box-shadow:0 0 16px rgba(0,255,140,0.65), 0 6px 20px rgba(0,0,0,0.6); display:none; }',
+      '#bx-toggle-btn img { width:100%; height:100%; border-radius:50%; object-fit:cover; display:block; }',
+      '#bx-toggle-btn .bx-toggle-fallback { display:flex; align-items:center; justify-content:center; width:100%; height:100%; color:#00ff8c; font-weight:900; font-size:16px; }'
     ].join('\n');
     document.documentElement.appendChild(style);
 
     var panel = document.createElement('div');
     panel.id = 'bx-unified-panel';
     panel.innerHTML =
-      '<div id="bx-unified-header"><span>🚀 H4YZ1N-Better Cloud v9.5 STROKES</span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
+      '<div id="bx-unified-header"><span class="bx-header-brand"><img id="bx-logo" src="' + H4YZ1N_LOGO + '" alt="H4YZ1N" onerror="this.style.display=\'none\'"><span>H4YZ1N-BETTER CLOUD <span class="bx-ver">v9.8</span></span></span><div><span id="bx-min" style="cursor:pointer; margin-right:10px;">—</span><span id="bx-close" style="cursor:pointer">✕</span></div></div>' +
       '<div id="bx-tabs">' +
         '<div class="bx-tab active" data-tab="geral">GERAL</div>' +
         '<div class="bx-tab" data-tab="lowlag">BAIXO LAG ⚡</div>' +
@@ -1753,7 +1859,8 @@ main();
     document.body.appendChild(panel);
 
     var toggleBtn = document.createElement('button');
-    toggleBtn.id = 'bx-toggle-btn'; toggleBtn.textContent = '🚀'; toggleBtn.title = 'Abrir Painel H4YZ1N-Better Cloud';
+    toggleBtn.id = 'bx-toggle-btn'; toggleBtn.title = 'Abrir Painel H4YZ1N-Better Cloud';
+    toggleBtn.innerHTML = '<img src="' + H4YZ1N_LOGO + '" alt="H4YZ1N" onerror="this.outerHTML=\'<span class=\\\'bx-toggle-fallback\\\'>H4</span>\'">';
     document.body.appendChild(toggleBtn);
 
     // Tabs
@@ -2039,15 +2146,14 @@ main();
     toggleBtn.onclick = function () { panel.style.display = 'flex'; toggleBtn.style.display = 'none'; };
 
     // Auto-apply quando o stream nasce (video OU canvas) + ao trocar de modo
+    var _dlssObsT = null;
     var observer = new MutationObserver(function () {
-      if (dlssState.enabled) applyDLSS5();
+      if (!dlssState.enabled) return;
+      if (_dlssObsT) return;
+      _dlssObsT = setTimeout(function () { _dlssObsT = null; applyDLSS5(); }, 250); // v9.7: antes reaplicava o filtro CSS a cada mutacao do DOM
     });
     try { observer.observe(document.body, { childList: true, subtree: true }); } catch (e) {}
-    setInterval(function () {
-      if (document.querySelector('video') || document.querySelector('canvas')) {
-        if (dlssState.enabled) applyDLSS5();
-      }
-    }, 3000);
+    // v9.7: intervalo de 3s removido — o MutationObserver com debounce ja reaplica o DLSS quando o stream nasce
 
     // Reaplica fixes ao trocar Remote <-> Nuvem sem reload (SPA do Xbox)
     var lastMode = getBxMode();
@@ -2060,7 +2166,7 @@ main();
         applyRHI(); if (dlssState.enabled) applyDLSS5();
         statusEl.textContent = 'Modo mudou: ' + getModeLabel(m) + ' — DLSS/RHI reaplicados';
       }
-    }, 1500);
+    }, 3000); // v9.7: 3s em vez de 1,5s
 
     console.log('[H4YZ1N-Better Cloud Dual] Painel DLSS5+RHI+GTA carregado - Remote Play + xCloud (video + canvas)');
   }
@@ -2314,21 +2420,34 @@ main();
 
   // ---------- Loop ----------
   var fgToggle = false;
+  var _uCache = {}; // v9.7: uniforms so sao reenviados quando o valor muda (antes ~20 gl.uniform1f por frame)
+  function u1f(loc, v) { if (_uCache[loc] !== v) { _uCache[loc] = v; gl.uniform1f(loc, v); } }
+  var _veyraEl = null, _veyraElAt = 0, _veyraRect = null, _veyraRectAt = 0;
   var veyraLoopRunning = false; // v9.3: loop so existe quando Veyra ligado
   function loop(ts) {
     if (!S.enabled) { if (canvas.style.display !== 'none') canvas.style.display = 'none'; veyraLoopRunning = false; return; } // v9.3: loop PARA quando OFF — antes rodava rAF p/ sempre
     veyraLoopRunning = true;
     requestAnimationFrame(loop);
+    // v9.7: iOS/Xbox rodam o Veyra a 30 FPS (antes 60) — o stream do xCloud ja e 30 FPS na maioria dos jogos
+    var _nowTs = ts || performance.now();
+    if (window.H4YZ1N_PLATFORM && !window.H4YZ1N_PLATFORM.fg && _nowTs - (loop._last || 0) < 33) return;
+    loop._last = _nowTs;
     try {
       if (!S.enabled) { if (canvas.style.display !== 'none') canvas.style.display = 'none'; return; }
-      var el = findStreamEl();
+      var el = null;
+      if (_veyraEl && document.contains(_veyraEl) && performance.now() - _veyraElAt < 2000) el = _veyraEl;
+      else { el = findStreamEl(); _veyraEl = el; _veyraElAt = performance.now(); } // v9.7: findStreamEl varria video/canvas a cada frame
       if (!el) { canvas.style.display = 'none'; return; }
-      var rect = el.getBoundingClientRect();
+      if (el.tagName === 'VIDEO' && el.currentTime === loop._lastCT) return; // v9.7: nao redesenha o mesmo frame
+      loop._lastCT = el.currentTime;
+      var rect = null;
+      if (performance.now() - _veyraRectAt < 500 && _veyraRect) rect = _veyraRect;
+      else { rect = el.getBoundingClientRect(); _veyraRect = rect; _veyraRectAt = performance.now(); } // v9.7: getBoundingClientRect forca layout — agora 2x por segundo
       if (!rect || rect.width < 320 || rect.height < 180) { canvas.style.display = 'none'; return; }
       if (el.tagName === 'VIDEO' && (!el.videoWidth || el.readyState < 2)) { canvas.style.display = 'none'; return; }
       if (!initGL()) { canvas.style.display = 'none'; S.enabled = false; save(); return; }
       // Posiciona o overlay exatamente sobre o stream
-      var dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      var dpr = Math.min(window.devicePixelRatio || 1, window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.dprCap : 1.25); // v9.7: iOS/Xbox travam em 1x
       var w = Math.min(1920, Math.max(320, Math.round(rect.width * dpr * renderScale)));
       var h = Math.min(1080, Math.max(180, Math.round(rect.height * dpr * renderScale)));
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -2344,38 +2463,38 @@ main();
         frameCount++;
         if (frameCount % 60 === 0) {
           if (fpsEMA < 28 && renderScale > 0.51) renderScale = Math.max(0.5, renderScale - 0.25);
-          else if (fpsEMA > 55 && renderScale < 1.0) renderScale = Math.min(1.0, renderScale + 0.25);
+          else if (fpsEMA > 55 && renderScale < 1.0) renderScale = Math.min(window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.veyraCap : 1.0, renderScale + 0.25); // v9.7: o teto da plataforma vale tambem na subida
           if (statEl) statEl.textContent = 'Veyra: ' + Math.round(fpsEMA) + ' FPS · render ' + Math.round(renderScale * 100) + '% · ' + w + 'x' + h;
         }
       }
       lastT = ts;
-      gl.viewport(0, 0, w, h);
-      gl.uniform2f(U.u_res, w, h);
-      gl.uniform1f(U.u_time, ts / 1000);
-      gl.uniform1f(U.u_nrTemporal, S.nrTemporal);
-      gl.uniform1f(U.u_nrSpatial, S.nrSpatial);
-      gl.uniform1f(U.u_protect, S.protectHud ? 1 : 0);
+      if (loop._vw !== w || loop._vh !== h) { loop._vw = w; loop._vh = h; gl.viewport(0, 0, w, h); }
+      if (loop._rw !== w || loop._rh !== h) { loop._rw = w; loop._rh = h; gl.uniform2f(U.u_res, w, h); }
+      u1f(U.u_time, ts / 1000);
+      u1f(U.u_nrTemporal, S.nrTemporal);
+      u1f(U.u_nrSpatial, S.nrSpatial);
+      u1f(U.u_protect, S.protectHud ? 1 : 0);
       var cas = 0;
       if (S.sr === 'cas') cas = S.srStrength;
       else if (S.sr === 'fsr') cas = S.srStrength * 1.25; // FSR-like: CAS mais agressivo
-      gl.uniform1f(U.u_cas, cas);
-      gl.uniform1f(U.u_aa, S.aa === 'fxaa' ? 1 : 0);
-      gl.uniform1f(U.u_brightness, S.brightness);
-      gl.uniform1f(U.u_contrast, S.contrast);
-      gl.uniform1f(U.u_saturation, S.saturation);
-      gl.uniform1f(U.u_hue, S.hue);
-      gl.uniform1f(U.u_temp, S.temp);
-      gl.uniform1f(U.u_shadows, S.shadows);
-      gl.uniform1f(U.u_highlights, S.highlights);
-      gl.uniform1f(U.u_vibrance, S.vibrance);
-      gl.uniform1f(U.u_gamma, S.gamma);
-      gl.uniform1f(U.u_hdr, S.hdr === 'aces' ? 1 : S.hdr === 'reinhard' ? 2 : 0);
-      gl.uniform1f(U.u_exposure, S.exposure);
+      u1f(U.u_cas, cas);
+      u1f(U.u_aa, S.aa === 'fxaa' ? 1 : 0);
+      u1f(U.u_brightness, S.brightness);
+      u1f(U.u_contrast, S.contrast);
+      u1f(U.u_saturation, S.saturation);
+      u1f(U.u_hue, S.hue);
+      u1f(U.u_temp, S.temp);
+      u1f(U.u_shadows, S.shadows);
+      u1f(U.u_highlights, S.highlights);
+      u1f(U.u_vibrance, S.vibrance);
+      u1f(U.u_gamma, S.gamma);
+      u1f(U.u_hdr, S.hdr === 'aces' ? 1 : S.hdr === 'reinhard' ? 2 : 0);
+      u1f(U.u_exposure, S.exposure);
       var vibeId = S.vibe === 'sa' ? 1 : S.vibe === 'iv' ? 2 : S.vibe === 'vi' ? 3 : 0;
-      gl.uniform1f(U.u_vibe, vibeId);
-      gl.uniform1f(U.u_vibeStrength, (typeof S.vibeStrength === 'number' ? S.vibeStrength : 0.85));
+      u1f(U.u_vibe, vibeId);
+      u1f(U.u_vibeStrength, (typeof S.vibeStrength === 'number' ? S.vibeStrength : 0.85));
       fgToggle = !fgToggle;
-      gl.uniform1f(U.u_fgMix, S.fg === '2x' ? (fgToggle ? 0.5 : 0.0) : 0.0);
+      u1f(U.u_fgMix, S.fg === '2x' ? (fgToggle ? 0.5 : 0.0) : 0.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       // Swap: o frame atual vira o 'prev' da próxima iteração — é assim que o NR temporal / FG Lite enxergam o frame anterior
       var tmp = texCurr; texCurr = texPrev; texPrev = tmp;
@@ -2386,6 +2505,7 @@ main();
   function download(href, name) {
     var a = document.createElement('a'); a.href = href; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ try { URL.revokeObjectURL(href); } catch (e) {} }, 60000); // v9.7: blob URL nunca era revogada
   }
   function screenshot() {
     try {
@@ -2409,7 +2529,9 @@ main();
       var stream = srcCanvas.captureStream ? srcCanvas.captureStream(30) : null;
       if (!stream) { alert('Gravação não suportada neste navegador.'); return; }
       chunks = [];
-      recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' });
+      var _rm = '';
+      try { if (window.MediaRecorder && MediaRecorder.isTypeSupported) { if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9')) _rm = 'video/webm;codecs=vp9'; else if (MediaRecorder.isTypeSupported('video/mp4')) _rm = 'video/mp4'; } } catch (e) {}
+      recorder = _rm ? new MediaRecorder(stream, { mimeType: _rm }) : new MediaRecorder(stream); // v9.7: Safari nao tem vp9 — antes a gravacao falhava
       recorder.ondataavailable = function (e) { if (e.data.size) chunks.push(e.data); };
       recorder.onstop = function () {
         var blob = new Blob(chunks, { type: 'video/webm' });
@@ -2548,7 +2670,7 @@ main();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
-  setInterval(boot, 2000); // painel é criado com delay — tenta injetar até conseguir
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto de 90s (antes rodava PARA SEMPRE)
   if (S.enabled) requestAnimationFrame(loop); // v9.3: so inicia o loop se Veyra ligado
 })();
 // ==================== FIM VEYRA PIPELINE ====================
@@ -2648,7 +2770,7 @@ main();
     window.addEventListener('keydown', function(e){
       if (!S.kb) return;
       if (kbIsTyping(e)) return;
-      if (e.code) KB_KEYS[e.code] = true;
+      if (e.code) KB_KEYS[e.code] = true; _kbDecayStart();
     }, true);
     window.addEventListener('keyup', function(e){ if (e.code) KB_KEYS[e.code]=false; }, true);
     window.addEventListener('blur', function(){ KB_KEYS={}; KB_MOUSE={x:0,y:0}; });
@@ -2660,7 +2782,9 @@ main();
       KB_MOUSE.x = Math.max(-1, Math.min(1, KB_MOUSE.x + dx*0.004));
       KB_MOUSE.y = Math.max(-1, Math.min(1, KB_MOUSE.y + dy*0.004));
     });
-    setInterval(function(){ if (!S.kb) return; KB_MOUSE.x*=0.82; KB_MOUSE.y*=0.82; if (Math.abs(KB_MOUSE.x)<0.01) KB_MOUSE.x=0; if (Math.abs(KB_MOUSE.y)<0.01) KB_MOUSE.y=0; }, 100); // v9.3: so decai com teclado ligado
+    var _kbDecayIdle = 0, _kbDecayTimer = null;
+    function _kbDecayStart(){ if (_kbDecayTimer) return; _kbDecayTimer = setInterval(function(){ if (!S.kb) { _kbDecayIdle++; if (_kbDecayIdle > 25) { clearInterval(_kbDecayTimer); _kbDecayTimer = null; _kbDecayIdle = 0; } return; } _kbDecayIdle = 0; KB_MOUSE.x*=0.82; KB_MOUSE.y*=0.82; if (Math.abs(KB_MOUSE.x)<0.01) KB_MOUSE.x=0; if (Math.abs(KB_MOUSE.y)<0.01) KB_MOUSE.y=0; }, 200); } // v9.7: 200ms em vez de 100ms, e para sozinho apos 5s sem teclado
+    _kbDecayStart();
   } catch(err){}
 
 
@@ -2790,14 +2914,15 @@ main();
         while (out.length < 4) out.push(null);
         return out;
       };
-      fn._h4yz1nControle = true;
-      fn._bxDualPatched = true;
+      fn._h4yz1nControle = true; // v9.7: _bxDualPatched removido daqui — ele fazia o XPAD achar que ja estava instalado
       navigator.getGamepads = fn;
       patchedControle = true;
     } catch(e){}
   }
   installControlePatch();
-  setInterval(installControlePatch, 5000); // v9.3: 5s basta
+  // v9.7: reinstala no evento gamepadconnected + watchdog lento (antes a cada 5s para sempre)
+  window.addEventListener('gamepadconnected', function(){ setTimeout(installControlePatch, 300); });
+  setInterval(installControlePatch, 30000);
 
   // ---------- Giroscópio (iPhone / Safari) ----------
   function enableGyro(){
@@ -2983,7 +3108,7 @@ main();
     // Loop do testador
     setInterval(function(){
       try {
-        var _p = document.getElementById('bx-unified-panel'); if (!_p || _p.style.display === 'none') return; // v9.3: testador so roda com painel aberto
+        var _p = document.getElementById('bx-unified-panel'); if (!_p || _p.style.display === 'none') return; var _tab = document.getElementById('bx-content-controle'); if (_tab && !_tab.classList.contains('active')) return; // v9.7: testador so roda com a aba CONTROLE aberta
         var gps = navigator.getGamepads ? navigator.getGamepads() : [];
         var gp = null;
         for (var i=0;i<gps.length;i++){ if (gps[i] && gps[i].connected) { gp=gps[i]; break; } }
@@ -3014,16 +3139,16 @@ main();
         function place(box, x, y){ box.dot.style.left = (33 + x*28) + 'px'; box.dot.style.top = (33 + y*28) + 'px'; box.val.textContent = x.toFixed(2) + ' / ' + y.toFixed(2); }
         place(leftBox, ax[0]||0, ax[1]||0); place(rightBox, ax[2]||0, ax[3]||0);
       } catch(e){}
-    }, 250); // v9.3: testador 250ms em vez de 120ms
+    }, 500); // v9.7: 500ms em vez de 250ms
     return true;
   }
   function boot(){
     if (document.getElementById('bx-unified-panel')) injectTab();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  setInterval(boot, 2000);
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto de 90s (antes rodava PARA SEMPRE)
   // Se o painel demorar, tenta de novo quando o botão aparecer
-  document.addEventListener('click', function(){ setTimeout(boot, 300); });
+  // v9.7: boot por clique removido — o watchdog H4YZ1N_BOOTWATCH ja cobre
 })();
 // ==================== FIM H4YZ1N CONTROLE ====================
 
@@ -3082,7 +3207,7 @@ main();
     content.id = 'bx-content-keeper';
     var sec = function (t) { var d = el('div', 'bx-section-title', t); content.appendChild(d); };
     sec('⏰ KEEPER — MANTER ABA VIVA');
-    var note = el('div', '', '<b>H4YZ1N Keeper v1.0</b> — para o Edge do Xbox One S nao suspender a aba no meio do jogo. Desligado por padrao. Quando ligado: mantem a aba como visivel, salva o estado a cada 2 segundos e restaura a rolagem na volta, com Wake Lock e audio silencioso.');
+    var note = el('div', '', '<b>H4YZ1N Keeper v1.0</b> — para o Edge do Xbox One S nao suspender a aba no meio do jogo. Desligado por padrao. Quando ligado: mantem a aba como visivel, salva o estado a cada 5 segundos (10s no iOS/Xbox) e restaura a rolagem na volta, com Wake Lock e audio silencioso.');
     note.style.cssText = 'font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;';
     content.appendChild(note);
 
@@ -3105,7 +3230,7 @@ main();
     };
     content.appendChild(btn);
 
-    var info = el('div', '', 'O que faz quando ligado:<br>• Aba sempre como visivel (document.hidden = false)<br>• Bloqueia a pausa por visibilitychange / pagehide / beforeunload<br>• Salva estado a cada 2s (ultima vez viva, URL e rolagem) e restaura a rolagem<br>• Wake Lock + audio silencioso + heartbeat de 1s<br>Quando desligado, os intervalos param, o Wake Lock e liberado e os eventos voltam ao normal.');
+    var info = el('div', '', 'O que faz quando ligado:<br>• Aba sempre como visivel (document.hidden = false)<br>• Bloqueia a pausa por visibilitychange / pagehide / beforeunload<br>• Salva estado a cada 5s (ultima vez viva, URL e rolagem) e restaura a rolagem<br>• Wake Lock + audio silencioso<br>Quando desligado, os intervalos param, o Wake Lock e liberado e os eventos voltam ao normal.');
     info.style.cssText = 'font-size:10px;color:#ccc;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-top:8px;line-height:1.5;';
     content.appendChild(info);
 
@@ -3117,8 +3242,8 @@ main();
     if (document.getElementById('bx-unified-panel')) injectTab();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  setInterval(boot, 2000);
-  document.addEventListener('click', function () { setTimeout(boot, 300); });
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto de 90s (antes rodava PARA SEMPRE)
+  // v9.7: boot por clique removido — o watchdog H4YZ1N_BOOTWATCH ja cobre
 })();
 // ==================== FIM H4YZ1N KEEPER — ABA NO PAINEL ====================
 
@@ -3157,6 +3282,7 @@ main();
   var cpsEl = null;
   var ctrlLoopRunning = false;
   var lastCtrlState = '';
+  var _ctrlRoot = null, _ctrlEls = null, _ctrlStatusEl = null, _ctrlLs = null, _ctrlRs = null, _ctrlFrame = 0; // v9.7: refs em cache (antes getElementById/querySelectorAll a cada frame)
 
   function isTypingTarget(t) {
     try {
@@ -3221,6 +3347,7 @@ main();
         '<div class="h4-stk-status" id="h4-stk-ctrl-status">Sem controle</div>' +
       '</div>';
     document.body.appendChild(c);
+    _ctrlRoot = c; _ctrlEls = c.querySelectorAll('#h4-stk-ctrl [data-btn]'); _ctrlStatusEl = c.querySelector('#h4-stk-ctrl-status'); _ctrlLs = c.querySelector('#h4-stk-ls'); _ctrlRs = c.querySelector('#h4-stk-rs');
     cpsEl = c.querySelector('#h4-stk-cps');
     // Arrastar pelo cabecalho, salva a posicao
     var head = c.querySelector('.h4-stk-head');
@@ -3287,12 +3414,10 @@ main();
   function ctrlLoop() {
     if (!ctrlOn) { ctrlLoopRunning = false; return; }
     ctrlLoopRunning = true;
+    _ctrlFrame++; if (_ctrlFrame % 2 === 0) { requestAnimationFrame(ctrlLoop); return; } // v9.7: 30Hz em vez de 60Hz
     try {
-      var pads = [];
-      try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) { pads = []; }
-      var gp = null;
-      for (var i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { gp = pads[i]; break; } }
-      var c = document.getElementById('h4yz1n-strokes');
+      var gp = (window.H4YZ1N_GP ? window.H4YZ1N_GP.get() : null); // v9.7: gamepad compartilhado e cacheado
+      var c = _ctrlRoot || document.getElementById('h4yz1n-strokes');
       if (c) {
         var state = '';
         if (gp) {
@@ -3302,7 +3427,7 @@ main();
         } else { state = 'none'; }
         if (state !== lastCtrlState) {
           lastCtrlState = state;
-          var els = c.querySelectorAll('#h4-stk-ctrl [data-btn]');
+          var els = _ctrlEls || c.querySelectorAll('#h4-stk-ctrl [data-btn]');
           for (var j = 0; j < els.length; j++) {
             var idx = parseInt(els[j].getAttribute('data-btn'), 10);
             var pressed = !!(gp && gp.buttons && gp.buttons[idx] && gp.buttons[idx].pressed);
@@ -3310,11 +3435,11 @@ main();
             var bar = els[j].querySelector('.h4-stk-bar i');
             if (bar) bar.style.width = (gp && gp.buttons && gp.buttons[idx]) ? Math.round((gp.buttons[idx].value || 0) * 100) + '%' : '0%';
           }
-          var st = document.getElementById('h4-stk-ctrl-status');
+          var st = _ctrlStatusEl || document.getElementById('h4-stk-ctrl-status');
           if (st) st.textContent = gp ? ('Controle: ' + String(gp.id || '').slice(0, 28)) : 'Sem controle';
           var ax2 = (gp && gp.axes) || [0, 0, 0, 0];
-          var ls = document.getElementById('h4-stk-ls');
-          var rs = document.getElementById('h4-stk-rs');
+          var ls = _ctrlLs;
+          var rs = _ctrlRs;
           if (ls) { var d1 = ls.querySelector('.h4-stk-dot'); if (d1) { d1.style.left = (11 + (ax2[0] || 0) * 10) + 'px'; d1.style.top = (11 + (ax2[1] || 0) * 10) + 'px'; } }
           if (rs) { var d2 = rs.querySelector('.h4-stk-dot'); if (d2) { d2.style.left = (11 + (ax2[2] || 0) * 10) + 'px'; d2.style.top = (11 + (ax2[3] || 0) * 10) + 'px'; } }
         }
@@ -3452,7 +3577,536 @@ main();
     if (ctrlOn) ctrlStart();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  setInterval(boot, 2000);
-  document.addEventListener('click', function () { setTimeout(boot, 300); });
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto de 90s (antes rodava PARA SEMPRE)
+  // v9.7: boot por clique removido — o watchdog H4YZ1N_BOOTWATCH ja cobre
 })();
 // ==================== FIM H4YZ1N STROKES ====================
+
+// ==================== H4YZ1N TOP10 — 10 RECURSOS v9.6 (HUD RTC v9.8) ====================
+// v9.8: HUD (recurso 3) mostra BTR/PL/Ping REAIS via RTC getStats() quando o HUD
+// do Better Cloud nao esta presente; sem dados validos continua "—" (nunca inventa
+// numero). Coleta dentro do intervalo que o HUD ja tinha (2s PC / 3s iOS-Xbox),
+// so com o HUD ligado, reaproveitando as PCs rastreadas pelo FIX PL.
+// 1 Perfis por jogo | 2 Replay instantaneo | 3 HUD Ping/FPS/BTR/PL + grafico
+// 4 Botoes de toque | 5 Abrir painel pelo controle | 6 Limite de FPS
+// 7 Backup da config | 8 Bateria do controle | 9 Teste de servidor/regiao
+// 10 Macros. Tudo OFF por padrao, cada um atras do seu toggle, salvo em
+// localStorage. Um unico loop de gamepad compartilhado (rAF) so roda quando
+// algum recurso que precisa dele esta ligado. Nao remove nada da v9.5.
+(function H4YZ1NTop10() {
+  'use strict';
+  var P = 'h4yz1n_top10_';
+  function lsGet(k, d) { try { var v = localStorage.getItem(P + k); return v === null ? d : v; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(P + k, v); } catch (e) {} }
+  function lsGetRaw(k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
+  function el(tag, cls, html) { var d = document.createElement(tag); if (cls) d.className = cls; if (html !== undefined) d.innerHTML = html; return d; }
+  function row(label, control) { var r = el('div', 'bx-control'); r.appendChild(el('label', '', label)); r.appendChild(control); return r; }
+  function sw(on, onclick, label) {
+    var d = el('div', 'bx-switch' + (on ? ' on' : ''));
+    d.setAttribute('tabindex', '0'); d.setAttribute('role', 'switch');
+    d.setAttribute('aria-checked', on ? 'true' : 'false'); d.setAttribute('aria-label', label || '');
+    function toggle() { var isOn = !d.classList.contains('on'); d.classList.toggle('on', isOn); d.setAttribute('aria-checked', isOn ? 'true' : 'false'); onclick(isOn); }
+    d.onclick = toggle;
+    d.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    return d;
+  }
+  function statusEl(id, txt) { var d = el('div', '', txt || ''); d.id = id; d.style.cssText = 'font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;'; return d; }
+  function setStatus(id, txt) { try { var d = document.getElementById(id); if (d) d.textContent = txt; } catch (e) {} }
+  function findStream() {
+    var best = null, bestArea = 0;
+    try {
+      document.querySelectorAll('video').forEach(function (v) { if (v.closest && v.closest('#bx-unified-panel, #bx-toggle-btn')) return; var a = (v.clientWidth || 0) * (v.clientHeight || 0); if (a > bestArea && v.clientWidth >= 320) { bestArea = a; best = v; } });
+      document.querySelectorAll('canvas').forEach(function (c) { if (c.id === 'bx-veyra-canvas') return; if (c.closest && c.closest('#bx-unified-panel, #bx-toggle-btn')) return; var w = c.clientWidth || c.width || 0, h = c.clientHeight || c.height || 0, a = w * h; if (a > bestArea && w >= 640 && h >= 360) { bestArea = a; best = c; } });
+    } catch (e) {}
+    return best;
+  }
+  function firstPad() { try { var ps = navigator.getGamepads ? navigator.getGamepads() : []; for (var i = 0; i < ps.length; i++) if (ps[i] && ps[i].connected) return ps[i]; } catch (e) {} return null; }
+  function keyEv(type, code, key) { try { document.dispatchEvent(new KeyboardEvent(type, { code: code, key: key || code, bubbles: true, cancelable: true })); } catch (e) {} }
+
+  // ---------- Estado ----------
+  var S = {
+    profiles: lsGet('profiles', '0') === '1',
+    profile: lsGet('profile', 'padrao'),
+    replay: lsGet('replay', '0') === '1',
+    hud: lsGet('hud', '0') === '1',
+    touch: lsGet('touch', '0') === '1',
+    panelCombo: lsGet('panelcombo', '0') === '1',
+    fpsCap: lsGet('fpscap', '0'),
+    backup: true,
+    battery: lsGet('battery', '0') === '1',
+    server: lsGet('server', '0') === '1',
+    macros: lsGet('macros', '0') === '1'
+  };
+  if (['0', '30', '60'].indexOf(S.fpsCap) === -1) S.fpsCap = '0';
+
+  // ---------- 1. Perfis por jogo ----------
+  var PROFILES = {
+    padrao: { label: 'Padrão', sens: 1.0, btr: 'livre', veyra: false, strokes: false },
+    gta: { label: 'GTA V', sens: 1.0, btr: 'livre', veyra: false, strokes: false },
+    forza: { label: 'Forza Horizon 6', sens: 0.9, btr: 'livre', veyra: true, strokes: true },
+    cod: { label: 'COD', sens: 1.2, btr: '5mb', veyra: false, strokes: true }
+  };
+  var _gameHay = '', _gameHayAt = 0, _gameUrl = '';
+  function detectGame() {
+    try {
+      var now0 = Date.now();
+      // v9.7: innerText forca reflow da pagina inteira; antes rodava a cada 5s. Agora so rele a cada 30s ou quando a URL muda.
+      if (now0 - _gameHayAt > 30000 || location.href !== _gameUrl) { _gameHayAt = now0; _gameUrl = location.href; _gameHay = ((document.title || '') + ' ' + (location.href || '') + ' ' + (document.body ? document.body.innerText.slice(0, 4000) : '')).toLowerCase(); }
+      var hay = _gameHay;
+      if (hay.indexOf('grand theft auto') !== -1 || hay.indexOf('gta v') !== -1) return 'gta';
+      if (hay.indexOf('forza') !== -1) return 'forza';
+      if (hay.indexOf('call of duty') !== -1 || hay.indexOf('cod ') !== -1) return 'cod';
+    } catch (e) {}
+    return 'padrao';
+  }
+  function applyProfile(key, silent) {
+    var pr = PROFILES[key] || PROFILES.padrao;
+    S.profile = key; lsSet('profile', key);
+    // v9.7: perfil nao liga Veyra/STROKES por cima do BAIXO LAG (bug: o perfil Forza ligava o Veyra mesmo com BAIXO LAG ON)
+    var _ll = false; try { _ll = !!(window.H4YZ1N_LOWLAG && window.H4YZ1N_LOWLAG.isOn()); } catch (e) {}
+    try { if (window.BX_VEYRA) window.BX_VEYRA.set('enabled', _ll ? false : !!pr.veyra); } catch (e) {}
+    try { if (window.H4YZ1N_STROKES) { window.H4YZ1N_STROKES.setKey ? window.H4YZ1N_STROKES.setKey(_ll ? false : !!pr.strokes) : null; } } catch (e) {}
+    try {
+      var sens = document.getElementById('xpad-sens'); if (sens) { sens.value = String(pr.sens); sens.dispatchEvent(new Event('input', { bubbles: true })); }
+      var btr = document.getElementById('sw-bitrate');
+      if (btr) { var destravado = btr.classList.contains('on'); var want = (pr.btr === 'livre'); if (destravado !== want) btr.click(); }
+    } catch (e) {}
+    lsSet('sens', String(pr.sens));
+    setStatus('bx-top10-profile-status', 'Perfil ativo: ' + pr.label + ' — sens ' + pr.sens + 'x, BTR ' + pr.btr + ', Veyra ' + (pr.veyra ? 'ON' : 'OFF') + ', STROKES ' + (pr.strokes ? 'ON' : 'OFF'));
+    if (!silent) { try { console.log('[H4YZ1N TOP10] perfil', key); } catch (e) {} }
+  }
+  var profileTimer = null;
+  function profilesStart() { if (profileTimer) return; profileTimer = setInterval(function () { if (!S.profiles) return; var g = detectGame(); if (g !== S.profile) applyProfile(g); }, (window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.detectMs : 5000)); } // v9.7: 10s no iOS/Xbox
+  function profilesStop() { if (profileTimer) { clearInterval(profileTimer); profileTimer = null; } }
+
+  // ---------- 2. Replay instantaneo (ultimos 30s) ----------
+  var rep = { rec: null, chunks: [], timer: null, on: false };
+  function repDownload() {
+    try {
+      if (!rep.chunks.length) { setStatus('bx-top10-replay-status', 'Replay: sem clip ainda — jogue uns segundos com ele ligado.'); return; }
+      var blob = new Blob(rep.chunks.slice(-30), { type: 'video/webm' });
+      var _href = URL.createObjectURL(blob); var a = document.createElement('a'); a.href = _href; a.download = 'h4yz1n-replay-' + Date.now() + '.webm'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ try { URL.revokeObjectURL(_href); } catch (e) {} }, 60000); // v9.7: blob URL nunca era revogada
+      setStatus('bx-top10-replay-status', 'Replay: clip dos últimos 30s salvo.');
+    } catch (e) { setStatus('bx-top10-replay-status', 'Replay: não foi possível salvar (' + (e && e.message ? e.message : 'erro') + ').'); }
+  }
+  function repStart() {
+    try {
+      var src = findStream(); if (!src || !src.captureStream) { setStatus('bx-top10-replay-status', 'Replay: este navegador/modo não deixa capturar o stream.'); return; }
+      rep.chunks = [];
+      var _rm2 = '';
+      try { if (window.MediaRecorder && MediaRecorder.isTypeSupported) { if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9')) _rm2 = 'video/webm;codecs=vp9'; else if (MediaRecorder.isTypeSupported('video/mp4')) _rm2 = 'video/mp4'; } } catch (e) {}
+      rep.rec = _rm2 ? new MediaRecorder(src.captureStream(30), { mimeType: _rm2 }) : new MediaRecorder(src.captureStream(30)); // v9.7: Safari nao tem vp9
+      rep.rec.ondataavailable = function (e) { if (e.data && e.data.size) { rep.chunks.push(e.data); if (rep.chunks.length > 40) rep.chunks.shift(); } };
+      rep.rec.onstop = function () {};
+      rep.rec.start(1000);
+      rep.on = true;
+      setStatus('bx-top10-replay-status', 'Replay: gravando em buffer (últimos 30s). Aperte SALVAR CLIP ou LB+RB no controle.');
+    } catch (e) { setStatus('bx-top10-replay-status', 'Replay: não suportado aqui (' + (e && e.message ? e.message : 'erro') + ').'); }
+  }
+  function repStop() { try { if (rep.rec && rep.rec.state !== 'inactive') rep.rec.stop(); } catch (e) {} rep.rec = null; rep.on = false; setStatus('bx-top10-replay-status', 'Replay: desligado.'); }
+
+  // ---------- 3. HUD Ping/FPS/BTR/PL + grafico ----------
+  var hud = { el: null, cv: null, fps: 0, frames: 0, last: 0, hist: [], timer: null, raf: 0 };
+  var _hudStatCache = null, _hudStatCacheAt = 0;
+  function hudReadStat(name) {
+    // v9.7: antes varria TODOS os span/div/td da pagina a cada 2s; agora procura 1x e guarda os nos, so re-procurando a cada 30s.
+    try {
+      var now = Date.now();
+      if (!_hudStatCache || now - _hudStatCacheAt > 30000) {
+        _hudStatCache = {}; _hudStatCacheAt = now;
+        var nodes = document.querySelectorAll('span, div, td');
+        for (var i = 0; i < nodes.length; i++) {
+          var tt = (nodes[i].textContent || '').toLowerCase();
+          if (tt.indexOf('ping') === 0) _hudStatCache.ping = nodes[i];
+          else if (tt.indexOf('bitrate') === 0) _hudStatCache.bitrate = nodes[i];
+          else if (tt.indexOf('packets') === 0) _hudStatCache.packets = nodes[i];
+        }
+      }
+      var nn = _hudStatCache[name.toLowerCase()];
+      if (nn) { var m = (nn.textContent || '').match(/([\d.,]+)/); if (m) return m[1]; }
+    } catch (e) {}
+    return '—';
+  }
+  // ---------- v9.8: BTR/PL/Ping REAIS via RTC getStats() ----------
+  // Antes o HUD lia Ping/BTR/PL do HUD do Better Cloud e mostrava "—" quando
+  // ele nao estava presente. Agora, quando nao ha valor do Better Cloud, usa
+  // getStats() das RTCPeerConnections JA EXISTENTES (rastreadas pelo FIX PL
+  // via window.H4YZ1N_FIX_PL.getPCs(), sem criar PeerConnection nova).
+  // BTR = delta de bytesReceived do inbound-rtp de video / tempo (Mb/s).
+  // PL = packetsLost / (packetsLost + packetsReceived) (%).
+  // Ping = currentRoundTripTime do candidate-pair ativo (ms).
+  // Sem dados validos, continua "—": nunca inventa numero. So roda dentro
+  // do hudDraw (intervalo que o HUD ja tinha, 2s PC / 3s iOS-Xbox) e so com
+  // o HUD ligado — sem loop proprio e sem nada quando o HUD esta desligado.
+  var rtc = { btr: null, pl: null, ping: null, lastBytes: -1, lastAt: 0, busy: false };
+  function rtcCollect() {
+    if (rtc.busy) return;
+    var pcs = [];
+    try { if (window.H4YZ1N_FIX_PL && window.H4YZ1N_FIX_PL.getPCs) pcs = window.H4YZ1N_FIX_PL.getPCs() || []; } catch (e) {}
+    if (!pcs.length) return;
+    rtc.busy = true;
+    var pending = pcs.length, done = false;
+    var bestBytes = -1, bestLost = 0, bestRecv = 0, bestRtt = null;
+    function finish() {
+      if (done) return; done = true; rtc.busy = false;
+      var tNow = Date.now();
+      if (bestBytes >= 0) {
+        if (rtc.lastBytes >= 0 && tNow > rtc.lastAt) {
+          var dBytes = bestBytes - rtc.lastBytes, dT = (tNow - rtc.lastAt) / 1000;
+          if (dBytes >= 0 && dT > 0) rtc.btr = (dBytes * 8 / dT / 1e6).toFixed(1) + ' Mb/s';
+        }
+        rtc.lastBytes = bestBytes; rtc.lastAt = tNow;
+      }
+      if (bestRecv + bestLost > 0) rtc.pl = ((bestLost / (bestRecv + bestLost)) * 100).toFixed(1) + '%';
+      if (bestRtt !== null && bestRtt > 0) rtc.ping = Math.round(bestRtt * 1000) + ' ms';
+    }
+    pcs.forEach(function (pc) {
+      var pr = null;
+      try { pr = pc.getStats ? pc.getStats() : null; } catch (e) { pr = null; }
+      if (!pr || !pr.then) { if (--pending === 0) finish(); return; }
+      pr.then(function (rep) {
+        try {
+          rep.forEach(function (r) {
+            if (!r) return;
+            if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
+              var b = (typeof r.bytesReceived === 'number') ? r.bytesReceived : -1;
+              if (b > bestBytes) { bestBytes = b; bestLost = r.packetsLost || 0; bestRecv = r.packetsReceived || 0; }
+            } else if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && typeof r.currentRoundTripTime === 'number') {
+              if (bestRtt === null || r.currentRoundTripTime < bestRtt) bestRtt = r.currentRoundTripTime;
+            }
+          });
+        } catch (e) {}
+        if (--pending === 0) finish();
+      }, function () { if (--pending === 0) finish(); });
+    });
+  }
+  function hudBuild() {
+    if (document.getElementById('h4yz1n-top10-hud')) return;
+    var d = el('div', '', ''); d.id = 'h4yz1n-top10-hud';
+    d.style.cssText = 'position:fixed;top:12px;left:12px;z-index:9999996;background:rgba(12,12,12,0.85);border:1px solid #00ff88;border-radius:10px;padding:8px 10px;font:11px Inter,Segoe UI,sans-serif;color:#eee;pointer-events:none;display:none;';
+    d.innerHTML = '<b style="color:#00ff88">H4YZ1N HUD</b><br><span id="h4-hud-line">Ping — | FPS — | BTR — | PL —</span><br><canvas id="h4-hud-cv" width="180" height="36" style="margin-top:4px;background:#111;border-radius:6px"></canvas>';
+    document.body.appendChild(d); hud.el = d;
+  }
+  function hudTick() {
+    if (!S.hud) return;
+    var now = performance.now();
+    if (hud.last) { var dt = (now - hud.last) / 1000; if (dt >= 1) { hud.fps = Math.round(hud.frames / dt); hud.frames = 0; hud.last = now; } } else hud.last = now;
+    hud.frames++;
+    hud.raf = requestAnimationFrame(hudTick);
+  }
+  function hudDraw() {
+    if (!hud.el || !S.hud) return;
+    rtcCollect(); // v9.8: BTR/PL/Ping reais via getStats(); sem dados, continua "—"
+    var _ping = hudReadStat('ping'); if (_ping === '—' && rtc.ping) _ping = rtc.ping;
+    var _btr = hudReadStat('bitrate'); if (_btr === '—' && rtc.btr) _btr = rtc.btr;
+    var _pl = hudReadStat('packets'); if (_pl === '—' && rtc.pl) _pl = rtc.pl;
+    var line = document.getElementById('h4-hud-line');
+    if (line) line.textContent = 'Ping ' + _ping + ' | FPS ' + (hud.fps || '—') + ' | BTR ' + _btr + ' | PL ' + _pl + ' — FPS medido aqui; Ping/BTR/PL via HUD do Better Cloud ou RTC.';
+    hud.hist.push(hud.fps || 0); if (hud.hist.length > 60) hud.hist.shift();
+    var cv = document.getElementById('h4-hud-cv');
+    if (cv) { var c = cv.getContext('2d'); c.clearRect(0, 0, 180, 36); c.strokeStyle = '#00ff88'; c.beginPath(); hud.hist.forEach(function (v, i) { var x = i * 3, y = 34 - Math.min(30, v / 2); if (i === 0) c.moveTo(x, y); else c.lineTo(x, y); }); c.stroke(); }
+  }
+  function hudStart() { hudBuild(); if (hud.el) hud.el.style.display = 'block'; if (!hud.raf) hud.raf = requestAnimationFrame(hudTick); if (!hud.timer) hud.timer = setInterval(hudDraw, (window.H4YZ1N_PLATFORM ? window.H4YZ1N_PLATFORM.hudMs : 2000)); } // v9.7: 3s no iOS/Xbox
+  function hudStop() { if (hud.el) hud.el.style.display = 'none'; if (hud.timer) { clearInterval(hud.timer); hud.timer = null; } if (hud.raf) { cancelAnimationFrame(hud.raf); hud.raf = 0; } }
+
+  // ---------- 4. Botoes de toque ----------
+  var touch = { el: null };
+  function touchBuild() {
+    if (document.getElementById('h4yz1n-top10-touch')) return;
+    var d = el('div', '', ''); d.id = 'h4yz1n-top10-touch';
+    d.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999995;display:none;justify-content:space-between;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom));pointer-events:none;font-family:Inter,Segoe UI,sans-serif;';
+    d.innerHTML =
+      '<div style="display:grid;grid-template-columns:repeat(3,54px);gap:6px;pointer-events:auto;">' +
+      '<span></span><button data-k="KeyW" style="width:54px;height:54px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">▲</button><span></span>' +
+      '<button data-k="KeyA" style="width:54px;height:54px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">◀</button>' +
+      '<button data-k="KeyS" style="width:54px;height:54px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">▼</button>' +
+      '<button data-k="KeyD" style="width:54px;height:54px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">▶</button></div>' +
+      '<div style="display:flex;gap:6px;pointer-events:auto;flex-wrap:wrap;justify-content:flex-end;max-width:220px;">' +
+      '<button data-k="Space" style="padding:12px;border-radius:26px;border:2px solid rgba(255,255,255,.4);background:rgba(0,255,136,.7);color:#000;font-weight:900">PULAR</button>' +
+      '<button data-k="ShiftLeft" style="padding:12px;border-radius:26px;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">MIRAR</button>' +
+      '<button data-k="KeyE" style="padding:12px;border-radius:26px;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">AÇÃO</button>' +
+      '<button data-k="KeyF" style="padding:12px;border-radius:26px;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.55);color:#fff;font-weight:900">USAR</button></div>';
+    document.body.appendChild(d); touch.el = d;
+    d.querySelectorAll('button').forEach(function (b) {
+      var code = b.getAttribute('data-k');
+      function dn(e) { try { e.preventDefault(); } catch (x) {} keyEv('keydown', code); }
+      function up(e) { try { e.preventDefault(); } catch (x) {} keyEv('keyup', code); }
+      b.addEventListener('touchstart', dn, { passive: false }); b.addEventListener('touchend', up, { passive: false }); b.addEventListener('touchcancel', up, { passive: false });
+      b.addEventListener('mousedown', dn); b.addEventListener('mouseup', up); b.addEventListener('mouseleave', up);
+    });
+    // Arrastar: toca e arrasta o bloco todo pela borda inferior
+    var sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
+    d.addEventListener('touchstart', function (e) { if (e.target === d) { drag = true; sx = e.touches[0].clientX; sy = e.touches[0].clientY; } }, { passive: true });
+  }
+  function touchStart() { touchBuild(); if (touch.el) touch.el.style.display = 'flex'; }
+  function touchStop() { if (touch.el) touch.el.style.display = 'none'; }
+
+  // ---------- 5/8/10 + 2 (atalho) — loop unico de gamepad ----------
+  var gp = { running: false, prev: [], comboAt: 0, replayAt: 0, macroAt: 0, lastBatt: 0, lastTick: 0 };
+  var macros = { rec: false, cur: [], slots: {} };
+  try { macros.slots = JSON.parse(lsGet('macros_data', '{}') || '{}'); } catch (e) { macros.slots = {}; }
+  function macroSave() { lsSet('macros_data', JSON.stringify(macros.slots)); }
+  function macroRun(slot) {
+    var steps = macros.slots[slot]; if (!steps || !steps.length) { setStatus('bx-top10-macro-status', 'Macro ' + slot + ': vazia — grave primeiro.'); return; }
+    setStatus('bx-top10-macro-status', 'Macro ' + slot + ': executando ' + steps.length + ' passos.');
+    var i = 0;
+    function next() {
+      if (i >= steps.length) { setStatus('bx-top10-macro-status', 'Macro ' + slot + ': pronta.'); return; }
+      var s = steps[i++]; keyEv('keydown', s.code); setTimeout(function () { keyEv('keyup', s.code); }, 90);
+      setTimeout(next, Math.max(60, s.delay || 150));
+    }
+    next();
+  }
+  function gpLoop() {
+    if (!gp.running) return;
+    var _t0 = Date.now(); if (_t0 - (gp.lastTick || 0) < 100) { if (gp.running) requestAnimationFrame(gpLoop); return; } gp.lastTick = _t0; // v9.7: combos so precisam de 10Hz, nao de 60Hz
+    var pad = (window.H4YZ1N_GP ? window.H4YZ1N_GP.get() : firstPad()); // v9.7: gamepad compartilhado e cacheado
+    if (pad) {
+      var b = pad.buttons || [];
+      function pressed(i) { return !!(b[i] && b[i].pressed); }
+      var now = Date.now();
+      // 5. Guide(16)+Start(9) ou View(8)+Menu(9) abre/fecha o painel
+      if (S.panelCombo && ((pressed(16) && pressed(9)) || (pressed(8) && pressed(9)))) {
+        if (now - gp.comboAt > 800) { gp.comboAt = now; var p = document.getElementById('bx-unified-panel'); if (p) p.style.display = (p.style.display === 'none') ? '' : 'none'; var t = document.getElementById('bx-toggle-btn'); if (t) t.style.display = (p && p.style.display === 'none') ? 'block' : 'none'; }
+      }
+      // 2. LB(4)+RB(5) salva o clip do replay
+      if (S.replay && pressed(4) && pressed(5)) { if (now - gp.replayAt > 1500) { gp.replayAt = now; repDownload(); } }
+      // 10. View(8)+A(0) executa a macro 1
+      if (S.macros && pressed(8) && pressed(0)) { if (now - gp.macroAt > 1500) { gp.macroAt = now; macroRun('1'); } }
+      // 8. Bateria (le a cada 5s)
+      if (S.battery && now - gp.lastBatt > 5000) {
+        gp.lastBatt = now;
+        var txt = 'Bateria do controle: indisponível nesta API — o navegador não devolve o nível do controle.';
+        try {
+          if (pad.battery !== undefined && pad.battery !== null) txt = 'Bateria do controle: ' + Math.round(pad.battery * 100) + '%';
+          else if (pad.id) txt = 'Bateria do controle: indisponível (' + pad.id.slice(0, 40) + ') — API não devolve nível.';
+        } catch (e) {}
+        setStatus('bx-top10-battery-status', txt);
+        if (typeof pad.battery === 'number' && pad.battery < 0.2) setStatus('bx-top10-battery-status', 'Bateria do controle BAIXA: ' + Math.round(pad.battery * 100) + '% — carregue antes da partida.');
+      }
+    }
+    if (gp.running) requestAnimationFrame(gpLoop);
+  }
+  function gpNeed() { return S.panelCombo || S.replay || S.macros || S.battery; }
+  function gpStart() { if (!gp.running && gpNeed()) { gp.running = true; requestAnimationFrame(gpLoop); } }
+  function gpStop() { if (!gpNeed()) gp.running = false; }
+
+  // ---------- 6. Limite de FPS ----------
+  function applyFpsCap() {
+    try {
+      var sel = document.getElementById('rhi-fps');
+      if (sel) { sel.value = S.fpsCap === '0' ? 'auto' : S.fpsCap; var btn = document.getElementById('btn-apply-rhi'); if (btn && S.fpsCap !== '0') btn.click(); setStatus('bx-top10-fps-status', S.fpsCap === '0' ? 'Limite de FPS: desligado.' : 'Limite de FPS: ' + S.fpsCap + ' FPS (aplicado via RHI).'); }
+      else setStatus('bx-top10-fps-status', 'Limite de FPS: RHI não está aberto neste modo — o valor fica salvo e aplica quando o painel RHI existir.');
+    } catch (e) { setStatus('bx-top10-fps-status', 'Limite de FPS: não foi possível aplicar aqui.'); }
+  }
+
+  // ---------- 7. Backup ----------
+  function backupExport() {
+    try {
+      var out = {};
+      for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('h4yz1n') === 0) out[k] = localStorage.getItem(k); }
+      var blob = new Blob([JSON.stringify({ app: 'H4YZ1N-Better Cloud', version: '9.8.0-h4yz1n-rtcstats', savedAt: new Date().toISOString(), data: out }, null, 2)], { type: 'application/json' });
+      var _href2 = URL.createObjectURL(blob); var a = document.createElement('a'); a.href = _href2; a.download = 'h4yz1n-backup-' + Date.now() + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ try { URL.revokeObjectURL(_href2); } catch (e) {} }, 60000); // v9.7: blob URL nunca era revogada
+      setStatus('bx-top10-backup-status', 'Backup: arquivo JSON baixado com ' + Object.keys(out).length + ' chaves.');
+    } catch (e) { setStatus('bx-top10-backup-status', 'Backup: falhou ao exportar.'); }
+  }
+  function backupImport(file) {
+    try {
+      var r = new FileReader();
+      r.onload = function () {
+        try {
+          var j = JSON.parse(r.result); var data = j.data || j;
+          var n = 0; Object.keys(data).forEach(function (k) { if (k.indexOf('h4yz1n') === 0) { try { localStorage.setItem(k, data[k]); n++; } catch (e) {} } });
+          setStatus('bx-top10-backup-status', 'Backup: ' + n + ' chaves importadas. Recarregue a página para aplicar.');
+        } catch (e) { setStatus('bx-top10-backup-status', 'Backup: arquivo inválido.'); }
+      };
+      r.readAsText(file);
+    } catch (e) { setStatus('bx-top10-backup-status', 'Backup: falhou ao ler o arquivo.'); }
+  }
+
+  // ---------- 9. Teste de servidor/regiao ----------
+  function serverTest() {
+    setStatus('bx-top10-server-status', 'Teste de servidor: medindo… (aproximado, não troca o servidor sozinho)');
+    var urls = [
+      { name: 'play.xbox.com', url: 'https://play.xbox.com/' },
+      { name: 'xbox.com', url: 'https://www.xbox.com/' },
+      { name: 'microsoft.com', url: 'https://www.microsoft.com/' },
+      { name: 'cloudflare', url: 'https://www.cloudflare.com/' }
+    ];
+    var done = 0, results = [];
+    urls.forEach(function (u) {
+      var t0 = performance.now();
+      fetch(u.url, { mode: 'no-cors', cache: 'no-store' }).then(function () { finish(u, Math.round(performance.now() - t0)); }).catch(function () { finish(u, Math.round(performance.now() - t0)); });
+      setTimeout(function () { finish(u, -1); }, 5000);
+      var finished = false;
+      function finish(uu, ms) { if (finished) return; finished = true; results.push({ name: uu.name, ms: ms }); done++; if (done === urls.length) show(); }
+    });
+    function show() {
+      results.sort(function (a, b) { return (a.ms < 0 ? 9999 : a.ms) - (b.ms < 0 ? 9999 : b.ms); });
+      var best = results[0];
+      setStatus('bx-top10-server-status', 'Teste de servidor: melhor ' + best.name + ' (' + (best.ms < 0 ? 'sem resposta' : best.ms + 'ms') + ') — ' + results.map(function (r) { return r.name + ' ' + (r.ms < 0 ? '—' : r.ms + 'ms'); }).join(' | ') + '. Isso mede a página, não o servidor do jogo; use só como referência.');
+    }
+  }
+
+  // ---------- 10. Macros: gravar ----------
+  var macroRec = { on: false, start: 0, steps: [] };
+  function macroRecToggle(on) {
+    macroRec.on = on; macroRec.steps = []; macroRec.start = Date.now();
+    setStatus('bx-top10-macro-status', on ? 'Macro: gravando — aperte até 12 teclas. Aperte PARAR para salvar no slot 1.' : 'Macro: parada.');
+    if (!on && macroRec.steps.length) { macros.slots['1'] = macroRec.steps.slice(0, 12); macroSave(); setStatus('bx-top10-macro-status', 'Macro 1 salva com ' + macros.slots['1'].length + ' passos.'); }
+  }
+  document.addEventListener('keydown', function (e) {
+    if (!macroRec.on || !S.macros) return;
+    var tag = (e.target && e.target.tagName || '').toLowerCase(); if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (macroRec.steps.length >= 12) { macroRecToggle(false); return; }
+    macroRec.steps.push({ code: e.code, delay: Date.now() - macroRec.start }); macroRec.start = Date.now();
+    setStatus('bx-top10-macro-status', 'Macro: gravando — ' + macroRec.steps.length + ' passos.');
+  });
+
+  // ---------- Aba TOP10 no painel ----------
+  function injectTab() {
+    var panel = document.getElementById('bx-unified-panel');
+    if (!panel || document.getElementById('bx-content-top10')) return false;
+    var tabs = panel.querySelector('#bx-tabs'); if (!tabs) return false;
+    var tab = el('div', 'bx-tab', 'TOP10 ⭐'); tab.dataset.tab = 'top10';
+    tab.onclick = function () { panel.querySelectorAll('.bx-tab').forEach(function (t) { t.classList.remove('active'); }); panel.querySelectorAll('.bx-tab-content').forEach(function (c) { c.classList.remove('active'); }); tab.classList.add('active'); var c = panel.querySelector('#bx-content-top10'); if (c) c.classList.add('active'); };
+    tabs.appendChild(tab);
+    var content = el('div', 'bx-tab-content'); content.id = 'bx-content-top10';
+    var sec = function (t) { content.appendChild(el('div', 'bx-section-title', t)); };
+    var note = function (t) { var d = el('div', '', t); d.style.cssText = 'font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;'; content.appendChild(d); };
+    sec('⭐ TOP10 — v9.6');
+    note('Os 10 recursos novos, todos OFF por padrão. Liga só o que for usar, para não pesar no input.');
+    // 1
+    sec('1️⃣ PERFIS POR JOGO');
+    content.appendChild(statusEl('bx-top10-profile-status', 'Perfil ativo: ' + (PROFILES[S.profile] ? PROFILES[S.profile].label : 'Padrão')));
+    content.appendChild(row('Perfis automáticos', sw(S.profiles, function (on) { S.profiles = on; lsSet('profiles', on ? '1' : '0'); if (on) { profilesStart(); applyProfile(detectGame()); } else profilesStop(); }, 'Perfis por jogo')));
+    var profSel = el('select', '', '<option value="padrao">Padrão</option><option value="gta">GTA V</option><option value="forza">Forza Horizon 6</option><option value="cod">COD</option>');
+    profSel.value = S.profile; profSel.onchange = function () { applyProfile(profSel.value); };
+    content.appendChild(row('Perfil manual', profSel));
+    // 2
+    sec('2️⃣ REPLAY INSTANTÂNEO');
+    content.appendChild(statusEl('bx-top10-replay-status', 'Replay: desligado.'));
+    content.appendChild(row('Replay (últimos 30s)', sw(S.replay, function (on) { S.replay = on; lsSet('replay', on ? '1' : '0'); if (on) { repStart(); gpStart(); } else { repStop(); gpStop(); } }, 'Replay')));
+    var repBtn = el('button', '', '💾 SALVAR CLIP (30s)'); repBtn.style.cssText = 'width:100%;padding:10px;background:#00ccff;color:#000;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;'; repBtn.onclick = repDownload; content.appendChild(repBtn);
+    note('Atalho no controle: LB+RB juntos salva o clip. Só grava o buffer quando ligado.');
+    // 3
+    sec('3️⃣ HUD — PING / FPS / BTR / PL');
+    content.appendChild(statusEl('bx-top10-hud-status', 'HUD: desligado. Atualiza a cada 2s quando ligado.'));
+    content.appendChild(row('HUD na tela', sw(S.hud, function (on) { S.hud = on; lsSet('hud', on ? '1' : '0'); if (on) hudStart(); else hudStop(); }, 'HUD')));
+    // 4
+    sec('4️⃣ BOTÕES DE TOQUE');
+    content.appendChild(row('Botões na tela (iPhone)', sw(S.touch, function (on) { S.touch = on; lsSet('touch', on ? '1' : '0'); if (on) touchStart(); else touchStop(); }, 'Botões de toque')));
+    note('Setas = WASD, PULAR = Espaço, MIRAR = Shift, AÇÃO = E, USAR = F. Funciona com o XPAD, que já lê o teclado.');
+    // 5
+    sec('5️⃣ PAINEL PELO CONTROLE');
+    content.appendChild(row('Abrir painel: Guide+Start', sw(S.panelCombo, function (on) { S.panelCombo = on; lsSet('panelcombo', on ? '1' : '0'); if (on) gpStart(); else gpStop(); }, 'Painel pelo controle')));
+    note('Guide+Start, ou View+Menu como alternativa, abre e fecha o painel.');
+    // 6
+    sec('6️⃣ LIMITE DE FPS');
+    content.appendChild(statusEl('bx-top10-fps-status', 'Limite de FPS: desligado.'));
+    var fpsSel = el('select', '', '<option value="0">Desligado</option><option value="30">30 FPS</option><option value="60">60 FPS</option>');
+    fpsSel.value = S.fpsCap; fpsSel.onchange = function () { S.fpsCap = fpsSel.value; lsSet('fpscap', S.fpsCap); applyFpsCap(); };
+    content.appendChild(row('Travar FPS em', fpsSel));
+    // 7
+    sec('7️⃣ BACKUP DA CONFIG');
+    content.appendChild(statusEl('bx-top10-backup-status', 'Backup: exporta todas as chaves h4yz1n_* para um JSON.'));
+    var expBtn = el('button', '', '⬇ EXPORTAR BACKUP (JSON)'); expBtn.style.cssText = 'width:100%;padding:10px;background:#00ff88;color:#000;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;'; expBtn.onclick = backupExport; content.appendChild(expBtn);
+    var impInput = el('input', '', ''); impInput.type = 'file'; impInput.accept = '.json,application/json'; impInput.style.cssText = 'width:100%;margin-top:6px;'; impInput.onchange = function () { if (impInput.files && impInput.files[0]) backupImport(impInput.files[0]); }; content.appendChild(impInput);
+    note('Importar não aplica sozinho: depois de importar, recarregue a página.');
+    // 8
+    sec('8️⃣ BATERIA DO CONTROLE');
+    content.appendChild(statusEl('bx-top10-battery-status', 'Bateria: desligada.'));
+    content.appendChild(row('Bateria na tela', sw(S.battery, function (on) { S.battery = on; lsSet('battery', on ? '1' : '0'); if (on) gpStart(); else gpStop(); }, 'Bateria do controle')));
+    // 9
+    sec('9️⃣ TESTE DE SERVIDOR / REGIÃO');
+    content.appendChild(statusEl('bx-top10-server-status', 'Teste: ainda não rodado.'));
+    content.appendChild(row('Teste de servidor', sw(S.server, function (on) { S.server = on; lsSet('server', on ? '1' : '0'); }, 'Teste de servidor')));
+    var srvBtn = el('button', '', '📶 TESTAR SERVIDORES AGORA'); srvBtn.style.cssText = 'width:100%;padding:10px;background:#00ccff;color:#000;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;'; srvBtn.onclick = serverTest; content.appendChild(srvBtn);
+    note('Não troca o servidor sozinho. Mede a página, não o servidor do jogo — use só como referência.');
+    // 10
+    sec('🔟 MACROS');
+    content.appendChild(statusEl('bx-top10-macro-status', 'Macro 1: ' + ((macros.slots['1'] || []).length) + ' passos salvos.'));
+    content.appendChild(row('Macros', sw(S.macros, function (on) { S.macros = on; lsSet('macros', on ? '1' : '0'); if (on) gpStart(); else gpStop(); }, 'Macros')));
+    var recBtn = el('button', '', '🔴 GRAVAR MACRO 1 (até 12 teclas)'); recBtn.style.cssText = 'width:100%;padding:10px;background:#ff5566;color:#fff;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;'; recBtn.onclick = function () { macroRecToggle(!macroRec.on); recBtn.textContent = macroRec.on ? '⏹ PARAR E SALVAR MACRO 1' : '🔴 GRAVAR MACRO 1 (até 12 teclas)'; }; content.appendChild(recBtn);
+    var runBtn = el('button', '', '▶ EXECUTAR MACRO 1'); runBtn.style.cssText = 'width:100%;padding:10px;background:#00ff88;color:#000;border:none;border-radius:10px;font-weight:800;margin-top:4px;cursor:pointer;'; runBtn.onclick = function () { macroRun('1'); }; content.appendChild(runBtn);
+    note('Atalho no controle: View+A executa a macro 1. Macros só de teclado, até 12 passos.');
+    var st = panel.querySelector('#bx-status'); if (st) panel.insertBefore(content, st); else panel.appendChild(content);
+    return true;
+  }
+  function boot() {
+    if (document.getElementById('bx-unified-panel')) injectTab();
+    if (S.profiles) profilesStart();
+    if (S.replay) repStart();
+    if (S.hud) hudStart();
+    if (S.touch) touchStart();
+    if (S.fpsCap !== '0') applyFpsCap();
+    gpStart();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto de 90s (antes rodava PARA SEMPRE)
+  // v9.7: boot por clique removido — o watchdog H4YZ1N_BOOTWATCH ja cobre
+  window.H4YZ1N_TOP10 = {
+    version: '9.8.0-h4yz1n-rtcstats',
+    applyProfile: applyProfile, detectGame: detectGame,
+    saveReplay: repDownload, runMacro: macroRun,
+    testServers: serverTest, exportBackup: backupExport
+  };
+})();
+// ==================== FIM H4YZ1N TOP10 ====================
+
+// ==================== H4YZ1N PLATAFORMA — ABA NO PAINEL v9.7 ====================
+// Mostra a plataforma detectada e deixa o usuario trocar o perfil na mao
+// (se a deteccao errar). Nao recarrega a pagina: os intervalos e os tetos
+// leem window.H4YZ1N_PLATFORM a cada tick.
+(function H4YZ1NPlatformPanel() {
+  'use strict';
+  function el(tag, cls, html) { var d = document.createElement(tag); if (cls) d.className = cls; if (html !== undefined) d.innerHTML = html; return d; }
+  function injectTab() {
+    var panel = document.getElementById('bx-unified-panel');
+    if (!panel || document.getElementById('bx-content-plataforma')) return false;
+    var tabs = panel.querySelector('#bx-tabs');
+    if (!tabs) return false;
+    var tab = el('div', 'bx-tab', 'PLATAFORMA 📱');
+    tab.dataset.tab = 'plataforma';
+    tab.onclick = function () {
+      panel.querySelectorAll('.bx-tab').forEach(function (t) { t.classList.remove('active'); });
+      panel.querySelectorAll('.bx-tab-content').forEach(function (c) { c.classList.remove('active'); });
+      tab.classList.add('active');
+      var c = panel.querySelector('#bx-content-plataforma');
+      if (c) c.classList.add('active');
+    };
+    tabs.appendChild(tab);
+    var content = el('div', 'bx-tab-content');
+    content.id = 'bx-content-plataforma';
+    var sec = function (t) { content.appendChild(el('div', 'bx-section-title', t)); };
+    sec('📱 PLATAFORMA — OTIMIZAÇÃO v9.7');
+    var PF = window.H4YZ1N_PLATFORM || { detected: '?', label: '?', isIOS: false, isAndroid: false, isXbox: false, isSafari: false, isTouch: false };
+    var status = el('div', '', 'Detectado: ' + PF.detected + ' • Perfil ativo: ' + PF.label + ' • Toque: ' + (PF.isTouch ? 'sim' : 'não'));
+    status.id = 'bx-plataforma-status';
+    status.style.cssText = 'font-size:11px;color:#00ff88;padding:8px;background:#111;border:1px solid #222;border-radius:10px;margin-bottom:8px;';
+    content.appendChild(status);
+    var note = el('div', '', '<b>PC:</b> qualidade e FPS, Veyra até 100%. <b>iOS / Safari:</b> bateria e memória, Veyra até 60-75%, sem WebGL pesado. <b>Android:</b> toque e bateria, Veyra até 60%. <b>Xbox Edge:</b> BAIXO LAG, Veyra até 50%, intervalos mais longos. Trocar o perfil aqui vale na hora, sem recarregar.');
+    note.style.cssText = 'font-size:10px;color:#aaa;padding:8px;background:#0f1a12;border:1px solid #1e3a2a;border-radius:10px;margin-bottom:8px;line-height:1.45;';
+    content.appendChild(note);
+    var row = el('div', 'bx-control');
+    row.appendChild(el('label', '', 'Perfil de plataforma'));
+    var sel = el('select', '', '<option value="auto">Automático (detectado)</option><option value="pc">PC</option><option value="ios">iOS / Safari</option><option value="android">Android</option><option value="xbox">Xbox Edge</option><option value="safari">Safari</option>');
+    try { sel.value = localStorage.getItem('h4yz1n_platform') || 'auto'; } catch (e) { sel.value = 'auto'; }
+    sel.onchange = function () {
+      try {
+        var np = window.H4YZ1N_PLATFORM.set(sel.value);
+        var s = document.getElementById('bx-plataforma-status');
+        if (s) s.textContent = 'Detectado: ' + window.H4YZ1N_PLATFORM.detected + ' • Perfil ativo: ' + window.H4YZ1N_PLATFORM.label + ' • Toque: ' + (window.H4YZ1N_PLATFORM.isTouch ? 'sim' : 'não') + ' — aplicado na hora.';
+      } catch (e) {}
+    };
+    row.appendChild(sel);
+    content.appendChild(row);
+    var st = panel.querySelector('#bx-status');
+    if (st) panel.insertBefore(content, st); else panel.appendChild(content);
+    return true;
+  }
+  function boot() { if (document.getElementById('bx-unified-panel')) injectTab(); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.H4YZ1N_BOOTWATCH(boot); // v9.7: watchdog com teto, como as outras abas
+})();
+// ==================== FIM H4YZ1N PLATAFORMA — ABA NO PAINEL ====================
