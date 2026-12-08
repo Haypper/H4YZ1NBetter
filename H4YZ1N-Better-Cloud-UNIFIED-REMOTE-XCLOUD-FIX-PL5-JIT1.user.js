@@ -3,10 +3,10 @@
 // @namespace    https://www.instagram.com/xzfelipezs
 // @version      9.5.0-h4yz1n-strokes
 // @description  H4YZ1N-Better Cloud UNICO v9.5 — KeyStrokes + ControlStrokes estilo Minecraft (teclado e controle na tela, com toggle) — BTR DESTRAVADO (sem trava de 5 Mb, com toggle para travar de novo) — BAIXO LAG (Veyra/DLSS5/RHI/XPAD/CONTROLE OFF por padrao, fix input lag) — migration/clear + DLSS 5 + RHI D3D11 + GTA V + XPAD + CONTROLE (deadzone/curva/sens) + FIX PL5/JIT1 (BTR destravado por padrao, jitterBuffer 120ms, trava de 5 Mb so como fallback) + GameSir fisico Tarantula Pro (swap fix) + XB-DIRECT/Oberon OFF por padrao + Fix 0x87e10022 (limpeza sem UA velho) + Safari Direct + pipeline Veyra (SR/CAS, NR, FXAA, cor, HDR, FG Lite) + Keeper v1.0 (manter aba viva no Edge do Xbox, com toggle no painel). 1 arquivo so. Funciona em Remote Play e Play na Nuvem. Por H4YZ1N (@xzfelipezs)
-// @author       H4YZ1N — Felipe S. D. Santos (@xzfelipezs)
+// @author       H4YZ1N (@xzfelipezs)
 // @homepageURL  https://www.instagram.com/xzfelipezs
 // @supportURL   https://www.instagram.com/xzfelipezs
-// @copyright    2026 H4YZ1N — Felipe S. D. Santos (@xzfelipezs) — https://www.instagram.com/xzfelipezs
+// @copyright    2026 H4YZ1N (@xzfelipezs) — https://www.instagram.com/xzfelipezs
 // @license      MIT
 // @match        https://play.xbox.com/*
 // @match        https://play.xbox.com/
@@ -27,7 +27,7 @@
 // ==/UserScript==
 // ============================================================
 //  H4YZ1N-Better Cloud — UNIFIED REMOTE + XCLOUD
-//  © 2026 H4YZ1N — Felipe S. D. Santos
+//  © 2026 H4YZ1N
 //  Instagram: https://www.instagram.com/xzfelipezs — @xzfelipezs
 //  Todos os direitos reservados. Proibida a redistribuição sem crédito.
 //  Base original: Better xCloud por redphx (MIT) — versão unificada / modificada por H4YZ1N
@@ -1696,7 +1696,7 @@ main();
         '<div class="bx-control"><label>Sharpness Global</label><input type="range" id="sharp-global" min="0" max="1" step="0.1" value="' + globalSharp + '"></div>' +
         '<button id="btn-apply-both" style="width:100%; padding:10px; background:#00ff88; color:#000; border:none; border-radius:10px; font-weight:800; margin-top:8px; cursor:pointer;">APLICAR EM REMOTE + NUVEM</button>' +
         '<div style="font-size:10px; color:#666; padding:6px;">Aplica DLSS + RHI + Bitrate no stream atual — seja &lt;video&gt; (nuvem) ou &lt;canvas&gt; (Remote).</div>' +
-        '<div style="margin-top:10px; padding:10px; background:#111; border:1px solid #00ff88; border-radius:10px; text-align:center;"><div style="font-size:12px; font-weight:800; color:#00ff88;">H4YZ1N-Better Cloud</div><div style="font-size:11px; color:#ccc; margin-top:4px;">Feito por <b>H4YZ1N</b> — Felipe S. D. Santos</div><a href="https://www.instagram.com/xzfelipezs" target="_blank" style="display:inline-block; margin-top:8px; padding:8px 14px; background:linear-gradient(90deg,#00ff88,#00ccff); color:#000; border-radius:20px; font-weight:800; font-size:12px; text-decoration:none;">📸 Seguir no Instagram — @xzfelipezs</a><div style="font-size:10px; color:#666; margin-top:6px;">© 2026 H4YZ1N • Todos os direitos reservados</div></div>' +
+        '<div style="margin-top:10px; padding:10px; background:#111; border:1px solid #00ff88; border-radius:10px; text-align:center;"><div style="font-size:12px; font-weight:800; color:#00ff88;">H4YZ1N-Better Cloud</div><div style="font-size:11px; color:#ccc; margin-top:4px;">Feito por <b>H4YZ1N</b></div><a href="https://www.instagram.com/xzfelipezs" target="_blank" style="display:inline-block; margin-top:8px; padding:8px 14px; background:linear-gradient(90deg,#00ff88,#00ccff); color:#000; border-radius:20px; font-weight:800; font-size:12px; text-decoration:none;">📸 Seguir no Instagram — @xzfelipezs</a><div style="font-size:10px; color:#666; margin-top:6px;">© 2026 H4YZ1N • Todos os direitos reservados</div></div>' +
       '</div>' +
       '<div id="bx-content-lowlag" class="bx-tab-content">' +
         '<div class="bx-section-title">⚡ BAIXO LAG — ZERO INPUT LAG</div>' +
